@@ -87,7 +87,10 @@ def main():
     signal.signal(signal.SIGTERM, _stop)
     ap = argparse.ArgumentParser(prog='porter', description='Port Windows games to macOS (GPTK + D3DMetal).')
     sub = ap.add_subparsers(dest='cmd', required=True)
+    wine_help = ("decoder Wine build: a Gcenx release such as 11.21, or 'latest' "
+                 "(default: the pinned, known-good build; PORTER_WINE_VERSION does the same)")
     s = sub.add_parser('setup')
+    s.add_argument('--wine-version', metavar='VERSION', help=wine_help)
     s.set_defaults(func=cmd_setup)
     for name in ('install', 'package'):
         s = sub.add_parser(name)
@@ -101,12 +104,16 @@ def main():
                             'xinput: Xbox-style pad (default unless the game drives Sony pads itself)')
         if name == 'install':
             s.add_argument('--keep-extracted', action='store_true', help='keep the decoder work folder')
+            s.add_argument('--wine-version', metavar='VERSION', help=wine_help)
         s.set_defaults(func=cmd_install if name == 'install' else cmd_package)
     s = sub.add_parser('extract')
     s.add_argument('source')
     s.add_argument('output')
+    s.add_argument('--wine-version', metavar='VERSION', help=wine_help)
     s.set_defaults(func=cmd_extract)
     a = ap.parse_args()
+    if getattr(a, 'wine_version', None):
+        os.environ['PORTER_WINE_VERSION'] = a.wine_version
     a.func(a)
 
 
