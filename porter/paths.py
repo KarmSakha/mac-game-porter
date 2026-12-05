@@ -10,8 +10,9 @@ WORK = DATA / 'work'
 GAME_DATA = DATA / 'games'          # extracted games live here, outside the .app bundles
 GAMES = Path(os.environ.get('PORTER_GAMES', Path.home() / 'Games'))
 
-# Wine used only for the repack's Windows decoders (known-good with them).
-DECODER_WINE = RUNTIME / 'wine-staging/Wine Staging.app/Contents/Resources/wine'
+# Wine used only for the repack's Windows decoders (known-good with them). This is the pinned build's
+# location; runtime.ensure_runtime() replaces it with the Wine it actually found (see PORTER_WINE_VERSION).
+DECODER_WINE =RUNTIME / 'wine-staging/Wine Staging.app/Contents/Resources/wine'
 # Wine + Apple D3DMetal used to run games.
 GAME_WINE = RUNTIME / 'gptk/Game Porting Toolkit.app/Contents/Resources/wine'
 
