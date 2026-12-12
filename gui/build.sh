@@ -4,23 +4,30 @@
 set -euo pipefail
 REPO="${0:A:h:h}"
 OUT="${1:-$REPO/build}"
-APP="$OUT/Mac Game Porter.app"
+mkdir -p "$OUT"
+STAGE=$(mktemp -d "$OUT/.porter-build.XXXXXX")
+trap 'rm -rf "$STAGE"' EXIT
+APP="$STAGE/Mac Game Porter.app"
 TOOLS="$REPO/build/tools"
+
+# Use the SDK and compiler from the same developer directory, including on CLT-only Macs.
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/porter-src/docs" "$APP/Contents/Resources/tools"
+if ! xcrun --sdk macosx swiftc -O -parse-as-library -target arm64-apple-macos14 \
+     "$REPO/gui/MacGamePorter.swift" -o "$APP/Contents/MacOS/MacGamePorter"; then
+  echo "SwiftUI build failed. Check xcode-select -p and xcrun --find swiftc." >&2
+  echo "To try full Xcode for this build: DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer gui/build.sh" >&2
+  exit 1
+fi
+xcrun --sdk macosx swiftc -O -target arm64-apple-macos14 "$REPO/templates/GameLauncher.swift" \
+  -o "$APP/Contents/Resources/tools/GameLauncher"
 
 for t in fa-filter srep clshost.exe fg-arc-map; do
   [[ -x "$TOOLS/$t" ]] || { "$REPO/native/build.sh" "$TOOLS"; break; }
 done
 
-if [[ "$(xcode-select -p 2>/dev/null)" == *CommandLineTools* ]]; then
-  echo "warning: xcode-select points at Command Line Tools; SwiftUI macro plugins can be missing." >&2
-  echo "         If the build fails with 'SwiftUIMacros not found', run:" >&2
-  echo "         sudo xcode-select -s /Applications/Xcode.app/Contents/Developer" >&2
-fi
-
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/porter-src" "$APP/Contents/Resources/tools"
-swiftc -O -parse-as-library -target arm64-apple-macos14 "$REPO/gui/MacGamePorter.swift" -o "$APP/Contents/MacOS/MacGamePorter"
 cp -R "$REPO/porter" "$REPO/templates" "$REPO/porter.sh" "$APP/Contents/Resources/porter-src/"
+cp "$REPO/docs/icon.png" "$APP/Contents/Resources/porter-src/docs/"
+rm "$APP/Contents/Resources/porter-src/templates/GameLauncher.swift"
 rm -rf "$APP/Contents/Resources/porter-src/porter/__pycache__"
 cp "$TOOLS"/{fa-filter,srep,clshost.exe,fg-arc-map} "$APP/Contents/Resources/tools/"
 
@@ -64,7 +71,7 @@ if [[ ! -x "$TOOLS/python/bin/python3" ]]; then
   rm -rf "$TOOLS/.python-tmp" "$TOOLS/python.tar.gz"
 fi
 cp -R "$TOOLS/python" "$APP/Contents/Resources/tools/python"
-swift "$REPO/gui/make_icon.swift" "$APP/Contents/Resources/AppIcon.icns"
+xcrun --sdk macosx swift "$REPO/gui/make_icon.swift" "$APP/Contents/Resources/AppIcon.icns"
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -81,5 +88,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
-codesign --force --deep -s - "$APP" >/dev/null 2>&1 || true
-echo "built: $APP"
+codesign --force --deep -s - "$APP"
+codesign --verify --deep "$APP"
+rm -rf "$OUT/Mac Game Porter.app"
+mv "$APP" "$OUT/Mac Game Porter.app"
+echo "built: $OUT/Mac Game Porter.app"

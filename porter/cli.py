@@ -38,8 +38,13 @@ def cmd_extract(a):
 
 
 def cmd_package(a):
-    runtime.ensure_runtime('gptk')
+    if a.game_runtime == 'staging':
+        runtime.staging_wine()
+    else:
+        runtime.ensure_runtime('gptk')
     info = game.detect(a.source, a.exe)
+    info['runtime'] = a.game_runtime
+    info['icon'] = a.icon
     if getattr(a, 'controller', None):
         info['controller'] = a.controller
     log(f'engine: {info["engine"]}, executable: {info["exe"]}, controllers: {info["controller"]}')
@@ -97,6 +102,9 @@ def main():
         s.add_argument('source')
         s.add_argument('--name', required=True)
         s.add_argument('--exe', help='game executable relative to the game folder (auto-detected otherwise)')
+        s.add_argument('--icon', help='custom game icon (PNG, JPEG, ICO or ICNS)')
+        s.add_argument('--game-runtime', choices=['gptk', 'staging'], default='gptk',
+                       help='GPTK with D3DMetal, or Wine Staging for compatibility with newer Windows APIs')
         s.add_argument('--out', help=f'where to put the .app/.dmg (default {paths.GAMES})')
         s.add_argument('--dmg', action='store_true', help='also build a DMG')
         s.add_argument('--controller', choices=['raw', 'xinput'],
@@ -112,6 +120,8 @@ def main():
     s.add_argument('--wine-version', metavar='VERSION', help=wine_help)
     s.set_defaults(func=cmd_extract)
     a = ap.parse_args()
+    if hasattr(a, 'name') and (not a.name.strip() or '/' in a.name or a.name in ('.', '..')):
+        ap.error('choose a game name without slashes')
     if getattr(a, 'wine_version', None):
         os.environ['PORTER_WINE_VERSION'] = a.wine_version
     a.func(a)

@@ -30,6 +30,28 @@
 
 No Terminal, no Homebrew, no Xcode. Everything the app needs is inside it.
 
+### Updating an existing game
+
+Quit the game. In **Your games**, click **Update App…** and then **Port Game**. This rebuilds an
+older app from the game files Mac Game Porter already manages. Keep the same name and runtime
+to reuse the same saves. If the game files live elsewhere, select the original game folder.
+For a self-contained DMG, rebuild the image too.
+
+### Game settings, icons and quitting
+
+- **Open a settings program.** Close the game, then choose **Your games → Tools → Settings.exe**.
+  The menu lists companion programs found when the game was packaged. You can also hold **Option**
+  while opening the generated app to choose a program, including on a Mac without Mac Game Porter.
+  The utility uses the game's Windows environment and controller settings. Close it before pressing
+  **Play**. A normal double-click still opens the game.
+- **Choose an icon.** Automatic uses the icon embedded in the game executable, then looks for game
+  artwork, then falls back to the Mac Game Porter icon. Use **Choose Image…** before porting to
+  supply a PNG, JPEG, ICO or ICNS file instead.
+- **Quit a game.** Press **⌘Q** while the game or its launcher is active, or choose **Quit** on the
+  game's Dock icon. The launcher asks Windows to close the game. If it is still running after eight
+  seconds, check for a save prompt. **Force Quit** ends this game's Wine session and can lose
+  unsaved progress.
+
 ## What games can I port?
 
 | You have | Result |
@@ -124,6 +146,19 @@ fixes the overflowing-window problem common with Wine on Retina displays.
 Pick DLSS in the game's graphics menu if offered (it maps to Apple MetalFX), lower the preset, or
 turn on the Metal HUD (`MTL_HUD_ENABLED=1` in `launch.conf`) to measure.
 
+### Unity says “Failed to load il2cpp”
+
+Check that the full game folder includes `GameAssembly.dll`, `UnityPlayer.dll` and the matching
+`_Data` folder. For Unity games with `GameAssembly.dll`, check `last-run.log` and, if Unity got
+far enough to create it, `unity-player.log` under `~/Library/Application Support/<Game>/`.
+For a detailed trace, add `WINEDEBUG=+loaddll,+module,+imports` to `launch.conf` there and remove
+it after reproducing the error.
+
+If GPTK cannot load the game, try **Wine Staging · Compatibility** when porting. It uses newer
+Wine libraries, has no D3DMetal, and keeps its settings and saves in a separate `prefix-staging`
+folder. Port again with the original name and GPTK to return to the original prefix. Results
+depend on the game's DLLs and graphics requirements.
+
 ### Does my PS5 DualSense controller work?
 
 Yes — connect with a USB-C cable for the best support (haptics need USB). Games with native
@@ -142,8 +177,10 @@ brew install innoextract rust mingw-w64 dylibbundler   # dylibbundler bundles in
 gui/build.sh && cp -R "build/Mac Game Porter.app" ~/Applications/
 ```
 
-Requires a full Xcode install selected via `xcode-select` (Command Line Tools alone can miss the
-SwiftUI macro plugins and fail with `SwiftUIMacros not found`).
+The build uses `xcrun` for a matching compiler and macOS SDK. If your Command Line Tools cannot
+build SwiftUI, try `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer gui/build.sh`
+with full Xcode installed. A failed compile leaves the previous app in place.
+Run the offline tests with `python3 -m unittest discover -s tests`.
 
 ### Command line
 
@@ -151,7 +188,26 @@ SwiftUI macro plugins and fail with `SwiftUIMacros not found`).
 ./porter.sh setup                                                 # one-time: runtimes + native helpers
 ./porter.sh install "~/Downloads/Some Game [Repack]" --name "Some Game" --dmg
 open ~/Games/"Some Game.app"
+./porter.sh package "/path/to/game" --name "Some Game" --icon ~/Pictures/Game.png
+open ~/Games/"Some Game.app" --args --exe Settings.exe            # with the game closed
+open ~/Games/"Some Game.app" --args --choose-exe
 ```
+
+**Game runtime.** `install` and `package` accept `--game-runtime gptk` (default) or
+`--game-runtime staging` (the pinned Wine Staging build).
+
+**Repack decoder runtime.** `setup`, `install` and `extract` accept `--wine-version` or
+`PORTER_WINE_VERSION`. This setting only affects the repack tools.
+
+| Selection | Behaviour |
+|---|---|
+| Default | Reuse or download Wine Staging 11.18. If the download is unavailable, try installed Wine. |
+| `system` | Use Wine on PATH or in a Wine app under `/Applications` or `~/Applications`. Requires `wine` and `wineserver` together. |
+| `latest` | Resolve the latest Gcenx release. Fall back to the pinned build if the network or release API is unavailable. |
+| A release such as `11.21` | Cache the selected release separately and reuse it offline. |
+
+Downloaded builds must match the pinned SHA-256 or the release asset's SHA-256. A missing
+digest or checksum mismatch stops installation. A newer decoder may behave differently on a repack.
 
 ### What `install` does
 
@@ -171,6 +227,7 @@ open ~/Games/"Some Game.app"
 
    Every extracted file is checked against the archive's size table. The repack's own `unarc.dll`
    is never used: it deadlocks under Wine on macOS.
+   When `arc.ini` lists a missing decoder, the matching bundled CLS plugin takes over if available.
 2. **Picks the executable**: Unreal (`*/Binaries/Win64/*-Shipping.exe`, skipping the bootstrap exe that
    hangs under Wine), Unity (`X.exe` next to `X_Data/`), otherwise the largest non-installer exe.
    Override with `--exe`.
@@ -214,7 +271,7 @@ a DMG + zip, and publishes a GitHub release.
 
 ### Requirements
 
-Apple Silicon Mac on macOS 14 or later. To build from source: a full Xcode install plus Homebrew
+Apple Silicon Mac on macOS 14 or later. To build from source use Xcode or recent Command Line Tools plus Homebrew
 packages `innoextract rust mingw-w64 dylibbundler` (`native/build.sh` checks for them). Runtimes are
 downloaded on first use and verified by SHA-256:
 [Wine Staging 11.18](https://github.com/Gcenx/macOS_Wine_builds) for the decoders and
@@ -231,8 +288,10 @@ porter/repack.py       repack detection, payload extraction (innoextract), arc.i
 porter/extract.py      streaming extractor and verification
 porter/stagerun.py     header / temp-file / 4x4 stage runner
 porter/game.py         engine and executable detection
+porter/icons.py        Windows icon extraction and macOS icon conversion
 porter/package.py      prefix template, .app and DMG
-templates/launcher.sh  launcher copied into every app
+templates/GameLauncher.swift  native executable picker and quit handling
+templates/launcher.sh  per-game Wine environment and launch actions
 native/padtest.c       what a Windows game sees of your controllers (raw HID + XInput), run under Wine
 native/dstrigger.c     sends a DualSense adaptive-trigger/lightbar output report to test the output path
 native/audiotest.c     lists audio endpoints as Windows games see them (DualSense haptics endpoint)

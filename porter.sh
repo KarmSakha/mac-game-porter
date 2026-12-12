@@ -2,6 +2,7 @@
 # Entry point: ./porter.sh install <repack-or-game-folder> --name "Game" [--dmg]
 # Prefer the Python bundled inside the app so it also runs on Macs without
 # Xcode Command Line Tools installed; fall back to any python3 on PATH.
+export PYTHONDONTWRITEBYTECODE=1  # Keep signed app resources read-only, including child stages.
 PYBIN=""
 if [[ -n "${PORTER_TOOLS:-}" && -x "$PORTER_TOOLS/python/bin/python3" ]]; then
   PYBIN="$PORTER_TOOLS/python/bin/python3"

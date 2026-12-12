@@ -5,6 +5,8 @@
 #   clshost.exe 32-bit Windows host for FreeArc CLS plugins (runs under Wine)
 #   fg-arc-map  FreeArc archive mapper (solid blocks, offsets, file lists) as JSON
 set -euo pipefail
+# Match the SwiftUI app's deployment target without changing Rust's host toolchain.
+MIN_MACOS="-mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 HERE="${0:A:h}"
 OUT="${1:-$HERE/../build/tools}"
 SRC="$HERE/../build/src"
@@ -21,7 +23,7 @@ if [[ ! -d "$SRC/freearc" ]]; then
 fi
 C="$SRC/freearc/Compression"
 mkdir -p "$SRC/shim"; echo '#include <stdlib.h>' > "$SRC/shim/malloc.h"
-DEFS=(-DFREEARC_UNIX -DFREEARC_INTEL_BYTE_ORDER -DFREEARC_64BIT -D_SC_AVPHYS_PAGES=_SC_PHYS_PAGES
+DEFS=("$MIN_MACOS" -DFREEARC_UNIX -DFREEARC_INTEL_BYTE_ORDER -DFREEARC_64BIT -D_SC_AVPHYS_PAGES=_SC_PHYS_PAGES
       -DRUSAGE_THREAD=RUSAGE_SELF -w -Wno-c++11-narrowing -I"$C" -I"$SRC/shim")
 
 echo "==> fa-filter"
@@ -38,7 +40,7 @@ for f in "$C/Common.cpp" "$C/CompressionLibrary.cpp" "$C/MultiThreading.cpp" "$H
     echo "   skipped ${f:t} (does not build on macOS; see $o.log)"
   fi
 done
-clang++ ${OBJS[@]} -lpthread -o "$OUT/fa-filter"
+clang++ "$MIN_MACOS" ${OBJS[@]} -lpthread -o "$OUT/fa-filter"
 
 echo "==> srep"
 rm -rf "$SRC/srep"; mkdir -p "$SRC/srep"; cp "$C"/SREP/*.cpp "$SRC/srep/"; ln -sfn "$C" "$SRC/srep/FA"
