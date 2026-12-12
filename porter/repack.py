@@ -115,11 +115,15 @@ def parse_arc_ini(unpack):
     return sections
 
 
-def _find_cls(unpack, name):
-    for p in Path(unpack).iterdir():
-        if p.name.lower() == f'cls-{name}.dll':
-            return p.name
-    return None
+def payload_file(unpack, *names):
+    """Match the files the stage runner can actually open on Wine's C: drive."""
+    files = {p.name.lower(): p.name for p in Path(unpack).iterdir() if p.is_file()}
+    return next((files[n.lower()] for n in names if n.lower() in files), None)
+
+
+def decoder_file(unpack, token):
+    name = token.strip('"')
+    return payload_file(unpack, name, name + '.exe')
 
 
 def split_4x4(method):
@@ -139,16 +143,20 @@ def plan_stage(method, unpack, ini):
     if lname == '4x4':
         _, inner = split_4x4(method)
         return Stage(method, '4x4', inner=plan_stage(inner, unpack, ini))
+    cls = payload_file(unpack, f'cls-{lname}.dll')
     if lname in ini:
         sec = ini[lname]
-        cmd = sec.get('unpackcmd', '')
-        if not cmd:
+        cmd = sec.get('unpackcmd', '').replace('{options}', '').replace('{compressor}', name)
+        argv = shlex.split(cmd.replace('<stdin>', '').replace('<stdout>', ''), posix=False)
+        # arc.ini can list a whole catalogue of tools absent from this installer.
+        # Keep a shipped external tool's original header and I/O conventions.
+        if cls and (not argv or not decoder_file(unpack, argv[0])):
+            return Stage(method, 'pipe', ['clshost.exe', cls, params])
+        if not argv:
             raise SystemExit(f'{method}: arc.ini has no unpackcmd')
         header = sec.get('header', '1') != '0'
-        cmd = cmd.replace('{options}', '').replace('{compressor}', name)
         if '<stdin>' in cmd or '<stdout>' in cmd:
-            argv = shlex.split(cmd.replace('<stdin>', '').replace('<stdout>', ''), posix=False)
-            if SEEKABLE_TOOLS.match(Path(argv[0]).name):
+            if SEEKABLE_TOOLS.match(argv[0].strip('"')):
                 dashes = [i for i, a in enumerate(argv) if a == '-']
                 if len(dashes) >= 2:
                     argv[dashes[-2]], argv[dashes[-1]] = '{in}', '{out}'
@@ -156,8 +164,7 @@ def plan_stage(method, unpack, ini):
             return Stage(method, 'pipe', argv, header=header)
         packed = sec.get('packedfile', '$$arcpackedfile$$.tmp')
         unpacked = sec.get('datafile', '$$arcdatafile$$.tmp')
-        return Stage(method, 'files', shlex.split(cmd, posix=False), packed=packed, unpacked=unpacked, header=header)
-    cls = _find_cls(unpack, lname)
+        return Stage(method, 'files', argv, packed=packed, unpacked=unpacked, header=header)
     if cls:
         return Stage(method, 'pipe', ['clshost.exe', cls, params])
     if lname in FA_BUILTINS:

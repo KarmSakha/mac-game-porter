@@ -16,7 +16,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .repack import Stage
+from .repack import Stage, decoder_file
 
 CHUNK = 4 << 20
 
@@ -31,11 +31,9 @@ def wine_env():
 def resolve_exe(name):
     """Map an arc.ini program token to C:\\unpack\\<file> (case-insensitive, optional .exe)."""
     unpack = Path(os.environ['PORTER_UNPACK'])
-    name = name.strip('"')
-    lower = {p.name.lower(): p.name for p in unpack.iterdir()}
-    for cand in (name, name + '.exe'):
-        if cand.lower() in lower:
-            return 'C:\\unpack\\' + lower[cand.lower()]
+    found = decoder_file(unpack, name)
+    if found:
+        return 'C:\\unpack\\' + found
     raise SystemExit(f'decoder {name} not found in the repack payload')
 
 
