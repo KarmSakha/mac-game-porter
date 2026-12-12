@@ -1,4 +1,4 @@
-# Mac Game Porter developer guide
+# Foxskip developer guide
 
 [Back to the player guide](README.md)
 
@@ -7,7 +7,7 @@
 ```sh
 git clone https://github.com/KarmSakha/mac-game-porter.git && cd mac-game-porter
 brew install innoextract rust mingw-w64 dylibbundler   # dylibbundler bundles innoextract into the app
-gui/build.sh && cp -R "build/Mac Game Porter.app" ~/Applications/
+gui/build.sh && cp -R "build/Foxskip.app" ~/Applications/
 ```
 
 The build uses `xcrun` for a matching compiler and macOS SDK. If your Command Line Tools cannot
@@ -112,9 +112,37 @@ depend on the game's DLLs and graphics requirements.
 
 ## Releasing
 
-Push a `v*` tag — `.github/workflows/release.yml` builds the app on a clean macOS runner
-(innoextract is built from source with deployment target 14.0 so it runs on macOS 14/15), packages
-a DMG + zip, and publishes a GitHub release.
+Use Xcode on the signing Mac. The GitHub workflow verifies tagged builds without
+publishing ad hoc binaries. Use the existing bundle identifier and data folders so that
+upgrades from Mac Game Porter find the same library. Always build in a new directory.
+The release must include all native helpers and a self-contained innoextract.
+
+```sh
+out="$PWD/build/release-$(date +%Y%m%d-%H%M%S)"
+gui/build.sh "$out"
+# Set SIGN_IDENTITY to the Developer ID Application certificate name or SHA-1.
+gui/archive.sh "$out"
+xcodebuild -exportArchive -archivePath "$out/Foxskip.xcarchive" \
+  -exportPath "$out/Export" -exportOptionsPlist "$out/Notarize.plist" -allowProvisioningUpdates
+```
+
+The archive step signs the native tools, Python modules and app with a timestamp and
+the hardened runtime. The export uses the team signed in to Xcode for direct distribution.
+Wait for acceptance before exporting and checking the app.
+
+```sh
+xcodebuild -exportNotarizedApp -archivePath "$out/Foxskip.xcarchive" -exportPath "$out/Accepted"
+xcrun stapler validate "$out/Accepted/Foxskip.app"
+codesign --verify --strict --deep "$out/Accepted/Foxskip.app"
+spctl --assess --type execute --verbose=4 "$out/Accepted/Foxskip.app"
+```
+
+Package the accepted app with `ditto -c -k --keepParent`. For a disk image, also sign
+the final image with Developer ID, submit it with `xcrun notarytool submit` using
+a local Keychain profile, then staple and validate its ticket. Verify the app again
+from each final download. Keep signing keys and distribution logs out of the repository.
+The signature covers Foxskip and its bundled components. User-created game apps and
+third-party Windows binaries are separate from this distribution.
 
 ## Maintaining the player guide
 

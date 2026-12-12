@@ -1,40 +1,53 @@
-// Render the app icon (gradient squircle + game controller symbol) into an .icns file.
-//   swift gui/make_icon.swift <out.icns>
+// Build the macOS icon and, optionally, the fallback artwork for generated games.
+//   xcrun swift gui/make_icon.swift out.icns [out.png]
 import AppKit
 
-let out = CommandLine.arguments[1]
-let iconset = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("porter.iconset")
-try? FileManager.default.removeItem(at: iconset)
-try! FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: true)
+let out = URL(fileURLWithPath: CommandLine.arguments[1])
+let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+let logo = NSImage(contentsOf: repo.appendingPathComponent("docs/foxskip.svg"))!
+let iconset = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".iconset")
+try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: false)
+defer { try? FileManager.default.removeItem(at: iconset) }
 
-func render(_ px: Int) -> Data {
-    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8,
+func render(_ pixels: Int) -> Data {
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8,
                                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
                                bytesPerRow: 0, bitsPerPixel: 0)!
     NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-    let s = CGFloat(px)
-    let rect = NSRect(x: s * 0.1, y: s * 0.1, width: s * 0.8, height: s * 0.8)
-    let shape = NSBezierPath(roundedRect: rect, xRadius: s * 0.18, yRadius: s * 0.18)
-    NSGradient(colors: [NSColor(calibratedRed: 0.36, green: 0.22, blue: 0.95, alpha: 1),
-                        NSColor(calibratedRed: 0.10, green: 0.55, blue: 0.98, alpha: 1)])!.draw(in: shape, angle: -60)
-    let config = NSImage.SymbolConfiguration(pointSize: s * 0.42, weight: .semibold)
-        .applying(.init(paletteColors: [.white]))
-    if let symbol = NSImage(systemSymbolName: "gamecontroller.fill", accessibilityDescription: nil)?
-        .withSymbolConfiguration(config) {
-        let size = symbol.size
-        symbol.draw(in: NSRect(x: (s - size.width) / 2, y: (s - size.height) / 2, width: size.width, height: size.height))
-    }
+    let context = NSGraphicsContext(bitmapImageRep: rep)!
+    context.imageInterpolation = .high
+    NSGraphicsContext.current = context
+    let size = CGFloat(pixels)
+    let inset = round(size * 0.095)
+    let box = NSRect(x: inset, y: inset, width: size - 2*inset, height: size - 2*inset)
+    let tile = NSBezierPath(roundedRect: box, xRadius: size * 0.182, yRadius: size * 0.182)
+    NSGraphicsContext.saveGraphicsState()
+    let shadow = NSShadow()
+    shadow.shadowColor = NSColor.black.withAlphaComponent(0.26)
+    shadow.shadowOffset = NSSize(width: 0, height: -size * 0.022)
+    shadow.shadowBlurRadius = size * 0.035
+    shadow.set()
+    NSColor.white.setFill()
+    tile.fill()
+    NSGraphicsContext.restoreGraphicsState()
+    let blue = NSColor(srgbRed: 0.73, green: 0.88, blue: 1, alpha: 1)
+    NSGradient(starting: blue, ending: .white)!.draw(in: tile, angle: 90)
+    let margin = round(size * (pixels < 64 ? 0.12 : 0.145))
+    logo.draw(in: NSRect(x: margin, y: margin, width: size-2*margin, height: size-2*margin))
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])!
 }
 
 for base in [16, 32, 128, 256, 512] {
-    try! render(base).write(to: iconset.appendingPathComponent("icon_\(base)x\(base).png"))
-    try! render(base * 2).write(to: iconset.appendingPathComponent("icon_\(base)x\(base)@2x.png"))
+    try render(base).write(to: iconset.appendingPathComponent("icon_\(base)x\(base).png"))
+    try render(base * 2).write(to: iconset.appendingPathComponent("icon_\(base)x\(base)@2x.png"))
 }
-let p = Process()
-p.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
-p.arguments = ["-c", "icns", iconset.path, "-o", out]
-try! p.run()
-p.waitUntilExit()
+if CommandLine.arguments.count > 2 {
+    try render(512).write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
+}
+let process = Process()
+process.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
+process.arguments = ["-c", "icns", iconset.path, "-o", out.path]
+try process.run()
+process.waitUntilExit()
+exit(process.terminationStatus)

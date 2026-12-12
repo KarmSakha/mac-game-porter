@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://karmsakha.github.io/mac-game-porter/"><img src="docs/og.png" alt="Mac Game Porter • Play Windows games on Mac • Free and open source" width="100%"></a>
+  <a href="https://karmsakha.github.io/mac-game-porter/"><img src="docs/og.png" alt="Foxskip • Play Windows games on Mac • Free and open source" width="100%"></a>
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
   <a href="#help">Get help</a>
 </p>
 
-**Mac Game Porter** turns a Windows game folder into a Mac app you can open from your Dock. Bring your own game files and an internet connection for the first setup.
+**Foxskip** turns a Windows game folder into a Mac app you can open from your Dock. The current download still uses our original name, **Mac Game Porter**. Bring your own game files and an internet connection for the first setup.
 
 ## How to play
 
@@ -26,7 +26,7 @@
 <details>
 <summary><strong>macOS can’t verify the app?</strong></summary>
 
-Mac Game Porter is ad hoc signed and hasn’t been notarized by Apple. Check that you downloaded it from the [official release](https://github.com/KarmSakha/mac-game-porter/releases/latest). After trying to open it, use **System Settings → Privacy & Security → Open Anyway** only if you trust the download. Stop if macOS reports damage or malware. [Read Apple’s guide](https://support.apple.com/en-us/102445).
+The current download, Mac Game Porter 1.3.0, is ad hoc signed and hasn’t been notarized by Apple. Check that you downloaded it from the [official release](https://github.com/KarmSakha/mac-game-porter/releases/latest). After trying to open it, use **System Settings → Privacy & Security → Open Anyway** only if you trust the download. Stop if macOS reports damage or malware. [Read Apple’s guide](https://support.apple.com/en-us/102445).
 
 </details>
 
@@ -44,10 +44,8 @@ Start with a **single-player game** that runs without a separate launcher. You c
 | PES 2018 | A player reports smooth play on a MacBook Pro M1. |
 | Cave Story (freeware) | Launches and plays from an installed folder. |
 | LEGO Batman: Legacy of the Dark Knight | Playable on a MacBook Air M5. |
-| Teeworlds | Starts but can’t open a game window. |
-| Data Center | The Unity error still needs a retest. [Steps to try](https://github.com/KarmSakha/mac-game-porter/issues/2) |
 
-Games that require Steam running, always-online authentication or anti-cheat are unsupported. OpenGL-only games may fail to open a window. Results vary by Mac and game version.
+Games that require Steam running, always-online authentication or anti-cheat are unsupported. Results vary by Mac and game version.
 
 ## Help
 
@@ -63,7 +61,7 @@ For a PS5 DualSense controller, use a USB-C cable for the best support. Games wi
 <details>
 <summary><strong>How do I change the game icon?</strong></summary>
 
-Mac Game Porter looks for an icon in the game and its artwork automatically. For a custom icon, click **Choose Image…** before porting and pick a PNG, JPEG, ICO or ICNS file.
+Foxskip looks for an icon in the game and its artwork automatically. For a custom icon, click **Choose Image…** before porting and pick a PNG, JPEG, ICO or ICNS file.
 
 </details>
 
@@ -77,6 +75,8 @@ Save first. Press **⌘Q** with the game active or choose **Quit** from the game
 <details>
 <summary><strong>How do I update a game I already ported?</strong></summary>
 
+Foxskip uses the same library and saves as Mac Game Porter. You can keep your existing game apps.
+
 Quit the game. In **Your games**, click **Update App…** if available, then **Port Game**. Otherwise choose the original game folder. Keep the same name and runtime to reuse your saves. Choose a different name when adding a different game.
 
 To move a game to another compatible Mac, select **More Options → Also create a disk image** before porting. The disk image includes the game files.
@@ -86,7 +86,7 @@ To move a game to another compatible Mac, select **More Options → Also create 
 <details>
 <summary><strong>What if Unity says “Failed to load IL2CPP”?</strong></summary>
 
-Check for the full game folder, including its **GameAssembly.dll**, **UnityPlayer.dll** and matching **_Data** folder. Try **More Options → Game runtime → Wine Staging · Compatibility** and port again. This uses separate saves and disables D3DMetal graphics. Choose the original name and Game Porting Toolkit to switch back. [More troubleshooting steps](DEVELOPMENT.md#unity-says-failed-to-load-il2cpp).
+Check for the full game folder, including its **GameAssembly.dll**, **UnityPlayer.dll** and matching **_Data** folder. Try **More Options → Game runtime → Wine Staging · Compatibility** and port again. This uses separate saves and disables D3DMetal graphics. Choose the original name and Game Porting Toolkit to switch back. The [Data Center report](https://github.com/KarmSakha/mac-game-porter/issues/2) is still awaiting a retest. [More troubleshooting steps](DEVELOPMENT.md#unity-says-failed-to-load-il2cpp).
 
 </details>
 
