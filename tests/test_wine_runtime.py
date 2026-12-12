@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -104,15 +105,21 @@ class EnsureRuntime(unittest.TestCase):
         runtime.ensure_runtime('wine-staging', fetch=no_network)
         self.assertEqual(paths.DECODER_WINE, wine)
 
-
     def test_installed_wine_on_path_and_pinned_download_unavailable(self):
         wine = make_wine(self.tmp.name, 'Wine Stable.app').resolve()
         os.environ['PATH'] = str(wine / 'bin')
-        with mock.patch.object(runtime, '_install', side_effect=runtime.urllib.error.URLError('404')):
+        with mock.patch.object(runtime, '_install', side_effect=urllib.error.URLError('404')):
             self.assertEqual(runtime.ensure_runtime('wine-staging'), wine)
         os.environ['PORTER_WINE_VERSION'] = 'system'
         with mock.patch.object(runtime, '_install', side_effect=AssertionError):
             self.assertEqual(runtime.ensure_runtime('wine-staging'), wine)
+
+    def test_offline_latest_can_still_use_an_installed_build(self):
+        wine = make_wine(self.tmp.name, 'Wine Stable.app').resolve()
+        os.environ['PATH'] = str(wine / 'bin')
+        os.environ['PORTER_WINE_VERSION'] = 'latest'
+        with mock.patch.object(runtime, '_install', side_effect=TimeoutError):
+            self.assertEqual(runtime.ensure_runtime('wine-staging', mock.Mock(side_effect=TimeoutError)), wine)
 
     def test_no_fallback_on_checksum_failure(self):
         with mock.patch.object(runtime, '_install', side_effect=SystemExit('checksum mismatch')), \

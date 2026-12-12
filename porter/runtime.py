@@ -154,17 +154,20 @@ def _ensure_decoder_wine(fetch):
         if not root:
             raise SystemExit('No installed Wine with wine and wineserver in the same bin directory')
     else:
-        try:
-            root = staging_wine(version, fetch)
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
-            # Never substitute another runtime on checksum or layout errors.
-            if version == 'latest':
-                log(f'Latest Wine unavailable ({error}), using the pinned build')
-                root = staging_wine()
-            elif version is None and (local := installed_wine()):
-                log(f'Pinned Wine unavailable ({error}), using installed Wine')
-                root = local
-            else:
+        # Only network failures permit a fallback. Digest and layout failures are fatal.
+        while True:
+            try:
+                root = staging_wine(version, fetch)
+                break
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+                if version == 'latest':
+                    log(f'Latest Wine unavailable ({error}), using the pinned build')
+                    version = None
+                    continue
+                if version is None and (local := installed_wine()):
+                    log(f'Pinned Wine unavailable ({error}), using installed Wine')
+                    root = local
+                    break
                 raise SystemExit(f'Cannot download Wine ({error}). Try --wine-version system.') from error
     paths.DECODER_WINE = root
     log(f'decoder Wine: {root}')
