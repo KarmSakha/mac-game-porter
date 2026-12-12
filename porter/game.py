@@ -24,6 +24,23 @@ def controller_mode(exe_path):
     return 'raw' if uses_hid and knows_sony else 'xinput'
 
 
+def executables(root):
+    root = Path(root).resolve()
+    for path in root.rglob('*.[eE][xX][eE]'):
+        if path.is_file() and path.resolve().is_relative_to(root):
+            yield path
+
+
+def utilities(game_dir, main):
+    """Offer companion programs alongside the game, including nested utilities."""
+    root = Path(game_dir).resolve()
+    # A game's controller setup or helper may be useful even when it isn't a playable game.
+    skip = ('unins', 'vcredist', 'vc_redist', 'dxsetup', 'dxwebsetup', 'unitycrashhandler', 'crashreport')
+    return sorted((str(p.relative_to(root)) for p in executables(root)
+                   if p != root / main and p.name.lower() != 'setup.exe' and not p.name.lower().startswith(skip)),
+                  key=str.casefold)
+
+
 def detect(game_dir, exe_override=None):
     """Return {'engine': ..., 'exe': path relative to game_dir, 'controller': 'raw'|'xinput'}."""
     info = _detect(game_dir, exe_override)
@@ -32,10 +49,10 @@ def detect(game_dir, exe_override=None):
 
 
 def _detect(game_dir, exe_override=None):
-    root = Path(game_dir)
+    root = Path(game_dir).resolve()
     if exe_override:
-        exe = root / exe_override
-        if not exe.is_file():
+        exe = (root / str(exe_override).replace('\\', '/')).resolve()
+        if not exe.is_relative_to(root) or not exe.is_file() or exe.suffix.lower() != '.exe':
             raise SystemExit(f'--exe {exe_override} not found in {root}')
         return {'engine': 'custom', 'exe': str(exe.relative_to(root))}
 
@@ -45,7 +62,7 @@ def _detect(game_dir, exe_override=None):
     if shipping:
         return {'engine': 'unreal', 'exe': str(shipping[0].relative_to(root))}
 
-    exes = [p for p in root.rglob('*.exe') if not _skippable(p)]
+    exes = [p for p in executables(root) if not _skippable(p)]
     # Unity: <Name>.exe next to <Name>_Data/.
     for p in exes:
         if (p.parent / f'{p.stem}_Data').is_dir():
@@ -53,7 +70,8 @@ def _detect(game_dir, exe_override=None):
     if not exes:
         raise SystemExit(f'no game executable found in {root}')
     # Fallback: the biggest executable closest to the root.
-    best = max(exes, key=lambda p: (p.stat().st_size, -len(p.parts)))
+    candidates = [p for p in exes if p.stem.lower() not in ('settings', 'config', 'configure', 'configuration')]
+    best = max(candidates or exes, key=lambda p: (p.stat().st_size, -len(p.parts)))
     return {'engine': 'generic', 'exe': str(best.relative_to(root))}
 
 
