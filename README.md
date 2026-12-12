@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://karmsakha.github.io/mac-game-porter/"><img src="docs/og.png" alt="Foxskip • Play Windows games on Mac • Free and open source" width="100%"></a>
+  <a href="https://karmsakha.github.io/mac-game-porter/"><img src="docs/og.png" alt="Mac Game Porter • Play Windows games on Mac • Free and open source" width="100%"></a>
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
   <a href="#help">Get help</a>
 </p>
 
-**Foxskip** turns a Windows game folder into a Mac app you can open from your Dock. The current download still uses our original name, **Mac Game Porter**. Bring your own game files and an internet connection for the first setup.
+**Mac Game Porter** turns a Windows game folder into a Mac app you can open from your Dock. Bring your own game files and an internet connection for the first setup.
 
 ## How to play
 
@@ -61,7 +61,7 @@ For a PS5 DualSense controller, use a USB-C cable for the best support. Games wi
 <details>
 <summary><strong>How do I change the game icon?</strong></summary>
 
-Foxskip looks for an icon in the game and its artwork automatically. For a custom icon, click **Choose Image…** before porting and pick a PNG, JPEG, ICO or ICNS file.
+Mac Game Porter looks for an icon in the game and its artwork automatically. For a custom icon, click **Choose Image…** before porting and pick a PNG, JPEG, ICO or ICNS file.
 
 </details>
 
@@ -74,8 +74,6 @@ Save first. Press **⌘Q** with the game active or choose **Quit** from the game
 
 <details>
 <summary><strong>How do I update a game I already ported?</strong></summary>
-
-Foxskip uses the same library and saves as Mac Game Porter. You can keep your existing game apps.
 
 Quit the game. In **Your games**, click **Update App…** if available, then **Port Game**. Otherwise choose the original game folder. Keep the same name and runtime to reuse your saves. Choose a different name when adding a different game.
 

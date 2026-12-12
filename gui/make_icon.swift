@@ -4,7 +4,7 @@ import AppKit
 
 let out = URL(fileURLWithPath: CommandLine.arguments[1])
 let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-let logo = NSImage(contentsOf: repo.appendingPathComponent("docs/foxskip.svg"))!
+let logo = NSImage(contentsOf: repo.appendingPathComponent("docs/gamepad.svg"))!
 let iconset = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".iconset")
 try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: false)
 defer { try? FileManager.default.removeItem(at: iconset) }

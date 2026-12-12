@@ -56,7 +56,7 @@ jobs:
       # Never substitute the ad hoc build for a notarized download.
       - name: Verify the app and run offline tests
         run: |
-          codesign --verify --deep --strict build/Foxskip.app
-          test -f build/Foxskip.app/Contents/Resources/AppIcon.icns
-          build/Foxskip.app/Contents/Resources/tools/python/bin/python3 -B -m unittest discover -s tests
+          codesign --verify --deep --strict "build/Mac Game Porter.app"
+          test -f "build/Mac Game Porter.app/Contents/Resources/AppIcon.icns"
+          "build/Mac Game Porter.app/Contents/Resources/tools/python/bin/python3" -B -m unittest discover -s tests
           tests/test_gui.sh

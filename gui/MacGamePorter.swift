@@ -1,4 +1,4 @@
-// Foxskip — GUI for porter.sh (install a Windows game / FreeArc repack as a Mac app).
+// Mac Game Porter — GUI for porter.sh (install a Windows game / FreeArc repack as a Mac app).
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -420,7 +420,7 @@ struct ContentView: View {
         if job.checking {
             HStack { ProgressView().controlSize(.small); Text("Checking your folder…") }
         } else if !job.validSource || job.innoextractMissing {
-            Label(job.innoextractMissing ? "Download the full Foxskip app to unpack this game." : job.phase,
+            Label(job.innoextractMissing ? "Download the full Mac Game Porter app to unpack this game." : job.phase,
                   systemImage: "exclamationmark.triangle.fill").foregroundStyle(.primary)
         } else {
             VStack(alignment: .leading, spacing: 13) {
@@ -634,9 +634,9 @@ private extension View {
 }
 
 @main
-struct FoxskipApp: App {
+struct MacGamePorterApp: App {
     var body: some Scene {
-        WindowGroup("Foxskip") { ContentView() }
+        WindowGroup("Mac Game Porter") { ContentView() }
             .defaultSize(width: 740, height: 580)
             .windowResizability(.contentMinSize)
     }
