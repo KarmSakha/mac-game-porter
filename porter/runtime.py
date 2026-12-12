@@ -3,8 +3,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import tarfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -49,11 +51,31 @@ def fetch_json(url):
         return json.load(response)
 
 
+def usable_wine(root):
+    return all(p.is_file() and os.access(p, os.X_OK)
+               for p in (root / 'bin/wine', root / 'bin/wineserver'))
+
+
+def installed_wine():
+    """Only use an installation with a matching wineserver alongside wine."""
+    binary = shutil.which('wine')
+    if binary:
+        root = Path(binary).resolve().parent.parent
+        if usable_wine(root):
+            return root
+    for folder in (Path('/Applications'), Path.home() / 'Applications'):
+        for app in ('Wine Staging.app', 'Wine Stable.app', 'Wine Devel.app'):
+            root = folder / app / 'Contents/Resources/wine'
+            if usable_wine(root):
+                return root
+    return None
+
+
 def find_wine(dest):
     """The Wine inside an unpacked Gcenx build, whatever its app bundle is called (Wine Staging.app, Wine Devel.app)."""
     for app in sorted(Path(dest).glob('*.app')):
         wine = app / 'Contents/Resources/wine'
-        if (wine / 'bin/wine').exists():
+        if usable_wine(wine):
             return wine
     return None
 
@@ -63,11 +85,16 @@ def pick_staging_asset(release):
     for asset in release.get('assets', []):
         if STAGING_ASSET.match(asset['name']):
             digest = asset.get('digest') or ''
-            if not digest.startswith('sha256:'):
+            if not re.fullmatch(r'sha256:[a-f0-9]{64}', digest):
                 raise SystemExit(f'{asset["name"]}: GitHub gives no SHA-256 for it, refusing to use it')
             return {'url': asset['browser_download_url'], 'sha256': digest[len('sha256:'):],
                     'version': release['tag_name']}
     raise SystemExit(f'release {release.get("tag_name")}: no Wine Staging build for macOS in it')
+
+
+def validate_version(version):
+    if version != 'latest' and not re.fullmatch(r'[0-9]+(?:\.[0-9]+){1,2}(?:-rc[0-9]+)?', version):
+        raise SystemExit(f'Invalid Wine version: {version!r}. Choose a release, latest or system.')
 
 
 def resolve_wine(version, fetch=fetch_json):
@@ -75,6 +102,7 @@ def resolve_wine(version, fetch=fetch_json):
     if not version:
         spec = RUNTIMES['wine-staging']
         return {'url': spec['url'], 'sha256': spec['sha256'], 'version': None}
+    validate_version(version)
     ref = 'latest' if version == 'latest' else 'tags/' + version
     return pick_staging_asset(fetch(WINE_RELEASES_API + ref))
 
@@ -84,7 +112,8 @@ def _install(dest, spec):
     archive = paths.RUNTIME / Path(spec['url']).name
     if not archive.exists() or sha256(archive) != spec['sha256']:
         log(f'downloading {dest.name} ({spec["url"]})')
-        urllib.request.urlretrieve(spec['url'], archive)
+        with urllib.request.urlopen(spec['url'], timeout=60) as response, archive.open('wb') as out:
+            shutil.copyfileobj(response, out)
     if sha256(archive) != spec['sha256']:
         raise SystemExit(f'{archive.name}: checksum mismatch, refusing to use it')
     log(f'unpacking {dest.name}')
@@ -97,26 +126,48 @@ def _install(dest, spec):
     subprocess.run(['xattr', '-dr', 'com.apple.quarantine', str(dest)], check=False)
 
 
-def _ensure_decoder_wine(fetch):
-    version = os.environ.get('PORTER_WINE_VERSION') or None
-    if version and version != 'latest':
-        dest = paths.RUNTIME / f'wine-staging-{version}'     # named by what was asked for: no network if present
-    elif not version:
-        dest = paths.RUNTIME / 'wine-staging'
-    else:
-        dest = None
-    root = find_wine(dest) if dest else None
-    if not root:
+def staging_wine(version=None, fetch=fetch_json):
+    """Return a managed, portable Wine build. Exact versions can be reused offline."""
+    spec = None
+    if version:
+        validate_version(version)
+    if version == 'latest':
         spec = resolve_wine(version, fetch)
+        version = spec['version']
         if version == 'latest':
-            dest = paths.RUNTIME / f'wine-staging-{spec["version"]}'
+            raise SystemExit('Wine release has no version number')
+        validate_version(version)
+    dest = paths.RUNTIME / (f'wine-staging-{version}' if version else 'wine-staging')
+    root = find_wine(dest)
+    if not root:
+        _install(dest, spec or resolve_wine(version, fetch))
         root = find_wine(dest)
         if not root:
-            _install(dest, spec)
-            root = find_wine(dest)
-            if not root:
-                raise SystemExit(f'wine-staging: unexpected archive layout (no *.app/Contents/Resources/wine/bin/wine in {dest})')
-    paths.DECODER_WINE = root       # read by extract.py once setup is done
+            raise SystemExit(f'wine-staging: missing wine or wineserver in {dest}')
+    return root
+
+
+def _ensure_decoder_wine(fetch):
+    version = os.environ.get('PORTER_WINE_VERSION') or None
+    if version == 'system':
+        root = installed_wine()
+        if not root:
+            raise SystemExit('No installed Wine with wine and wineserver in the same bin directory')
+    else:
+        try:
+            root = staging_wine(version, fetch)
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+            # Never substitute another runtime on checksum or layout errors.
+            if version == 'latest':
+                log(f'Latest Wine unavailable ({error}), using the pinned build')
+                root = staging_wine()
+            elif version is None and (local := installed_wine()):
+                log(f'Pinned Wine unavailable ({error}), using installed Wine')
+                root = local
+            else:
+                raise SystemExit(f'Cannot download Wine ({error}). Try --wine-version system.') from error
+    paths.DECODER_WINE = root
+    log(f'decoder Wine: {root}')
     return root
 
 

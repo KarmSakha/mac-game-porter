@@ -87,7 +87,7 @@ def main():
     signal.signal(signal.SIGTERM, _stop)
     ap = argparse.ArgumentParser(prog='porter', description='Port Windows games to macOS (GPTK + D3DMetal).')
     sub = ap.add_subparsers(dest='cmd', required=True)
-    wine_help = ("decoder Wine build: a Gcenx release such as 11.21, or 'latest' "
+    wine_help = ("decoder Wine build: a release such as 11.21, 'latest', or 'system' for installed Wine "
                  "(default: the pinned, known-good build; PORTER_WINE_VERSION does the same)")
     s = sub.add_parser('setup')
     s.add_argument('--wine-version', metavar='VERSION', help=wine_help)

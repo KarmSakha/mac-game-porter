@@ -14,7 +14,9 @@ from porter import paths, runtime  # noqa: E402
 def make_wine(base, app):
     wine = Path(base) / app / 'Contents/Resources/wine'
     (wine / 'bin').mkdir(parents=True)
-    (wine / 'bin/wine').write_text('')
+    for tool in ('wine', 'wineserver'):
+        binary = wine / 'bin' / tool
+        binary.touch(mode=0o755)
     return wine
 
 
@@ -101,6 +103,33 @@ class EnsureRuntime(unittest.TestCase):
             raise AssertionError('network used')
         runtime.ensure_runtime('wine-staging', fetch=no_network)
         self.assertEqual(paths.DECODER_WINE, wine)
+
+
+    def test_installed_wine_on_path_and_pinned_download_unavailable(self):
+        wine = make_wine(self.tmp.name, 'Wine Stable.app').resolve()
+        os.environ['PATH'] = str(wine / 'bin')
+        with mock.patch.object(runtime, '_install', side_effect=runtime.urllib.error.URLError('404')):
+            self.assertEqual(runtime.ensure_runtime('wine-staging'), wine)
+        os.environ['PORTER_WINE_VERSION'] = 'system'
+        with mock.patch.object(runtime, '_install', side_effect=AssertionError):
+            self.assertEqual(runtime.ensure_runtime('wine-staging'), wine)
+
+    def test_no_fallback_on_checksum_failure(self):
+        with mock.patch.object(runtime, '_install', side_effect=SystemExit('checksum mismatch')), \
+                mock.patch.object(runtime, 'installed_wine', side_effect=AssertionError):
+            with self.assertRaisesRegex(SystemExit, 'checksum mismatch'):
+                runtime.ensure_runtime('wine-staging')
+
+    def test_latest_api_offline_uses_pinned_cache(self):
+        wine = make_wine(Path(self.tmp.name) / 'wine-staging', 'Wine Staging.app')
+        os.environ['PORTER_WINE_VERSION'] = 'latest'
+        self.assertEqual(runtime.ensure_runtime('wine-staging', mock.Mock(side_effect=TimeoutError)), wine)
+
+    def test_bad_release_or_digest(self):
+        with self.assertRaises(SystemExit):
+            runtime.staging_wine('../bad')
+        with self.assertRaises(SystemExit):
+            runtime.pick_staging_asset(release('11.23', ['wine-staging-11.23-macos-x64.tar.xz'], 'sha256:bad'))
 
 
 if __name__ == '__main__':
