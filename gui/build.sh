@@ -27,6 +27,7 @@ done
 
 cp -R "$REPO/porter" "$REPO/templates" "$REPO/porter.sh" "$APP/Contents/Resources/porter-src/"
 cp "$REPO/docs/icon.png" "$APP/Contents/Resources/porter-src/docs/"
+cp "$REPO/docs/valley.webp" "$APP/Contents/Resources/"
 rm "$APP/Contents/Resources/porter-src/templates/GameLauncher.swift"
 rm -rf "$APP/Contents/Resources/porter-src/porter/__pycache__"
 cp "$TOOLS"/{fa-filter,srep,clshost.exe,fg-arc-map} "$APP/Contents/Resources/tools/"
@@ -82,8 +83,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>MacGamePorter</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.2.0</string>
-  <key>CFBundleVersion</key><string>1.2.0</string>
+  <key>CFBundleShortVersionString</key><string>1.3.0</string>
+  <key>CFBundleVersion</key><string>1.3.0</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>NSHighResolutionCapable</key><true/>

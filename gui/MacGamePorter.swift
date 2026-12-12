@@ -22,14 +22,17 @@ func resource(_ path: String) -> URL {
     return URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(path)
 }
 
-enum SourceKind { case repack(Int), game, unknown }
+enum SourceKind: Sendable { case repack(Int), game, unknown }
 
 func inspect(_ url: URL) -> SourceKind {
     let files = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
     let archives = files.filter { ["bin", "arc"].contains(($0 as NSString).pathExtension.lowercased()) }
     if files.contains(where: { $0.lowercased() == "setup.exe" }) && !archives.isEmpty { return .repack(archives.count) }
     let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil)
-    while let f = e?.nextObject() as? URL { if f.pathExtension.lowercased() == "exe" { return .game } }
+    while !Task.isCancelled, let file = e?.nextObject() as? URL {
+        if file.pathExtension.lowercased() == "exe", file.lastPathComponent.lowercased() != "setup.exe",
+           (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true { return .game }
+    }
     return .unknown
 }
 
@@ -57,6 +60,12 @@ struct InstalledGame: Identifiable {
         let dataFolder = porterHome.appendingPathComponent("games/\(slug(url.deletingPathExtension().lastPathComponent))")
         updateSource = plist?["PorterGame"] == nil && FileManager.default.fileExists(atPath: dataFolder.path)
             ? dataFolder : nil
+    }
+
+    // Finder can still show the previous icon just after an app is rebuilt.
+    var image: NSImage {
+        NSImage(contentsOf: url.appendingPathComponent("Contents/Resources/AppIcon.icns"))
+            ?? NSWorkspace.shared.icon(forFile: url.path)
     }
 
     func runTool(_ tool: String) {
@@ -94,7 +103,10 @@ final class PortJob: ObservableObject {
     @Published var running = false
     @Published var finished = false
     @Published var failed = false
-    @Published var phase = "Choose a repack or game folder to begin."
+    @Published var phase = ""
+    @Published var checking = false
+    @Published var cancelling = false
+    private var scan: Task<SourceKind, Never>?
     @Published var progress: Double? = nil
     @Published var detail = ""
     @Published var log: [String] = []
@@ -111,22 +123,69 @@ final class PortJob: ObservableObject {
         return false
     }
 
-    func choose(_ url: URL) {
-        source = url
-        kind = inspect(url)
-        name = suggestedName(url)
+    var validSource: Bool {
+        guard source != nil, !checking else { return false }
+        if case .unknown = kind { return false }
+        return true
+    }
+
+    var nameError: String? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "Enter a game name." }
+        if trimmed.contains("/") || trimmed.contains(":") || trimmed.hasPrefix(".") {
+            return "Use a name without slashes, colons or leading dots."
+        }
+        return nil
+    }
+
+    func reset() {
+        guard !running else { return }
+        scan?.cancel()
+        checking = false
+        source = nil
+        kind = .unknown
+        name = ""
         icon = nil
         useStaging = false
-        finished = false; failed = false; progress = nil; detail = ""
-        switch kind {
-        case .repack(let n): phase = "Repack with \(n) archive\(n == 1 ? "" : "s"): extracted natively, no Windows installer needed."
-        case .game: phase = "Installed Windows game folder."
-        case .unknown: phase = "No setup.exe/archives or .exe found in this folder."
+        makeDMG = false
+        finished = false
+        failed = false
+        progress = nil
+        detail = ""
+        phase = ""
+        log = []
+        showLog = false
+    }
+
+    func choose(_ url: URL, updating game: InstalledGame? = nil) {
+        guard !running else { return }
+        reset()
+        source = url
+        name = game?.name ?? suggestedName(url)
+        checking = true
+        // Large folders and external drives can take time. Ignore an older scan
+        // if the player changes folders before it finishes.
+        let task = Task.detached(priority: .userInitiated) { inspect(url) }
+        scan = task
+        Task { [weak self] in
+            let result = await task.value
+            guard !task.isCancelled, let self else { return }
+            self.kind = result
+            self.checking = false
+            switch result {
+            case .repack(let count):
+                self.phase = "\(count) game archive\(count == 1 ? "" : "s") found"
+            case .game:
+                self.phase = game == nil ? "Windows game folder" : "Quit the game before updating its app."
+            case .unknown:
+                self.phase = "Choose the whole game folder, including its .exe file."
+            }
         }
     }
 
     func start() {
-        guard let source else { return }
+        guard let source, validSource, nameError == nil, !running, !finished, !innoextractMissing else { return }
+        name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")
         var args = [resource("porter-src/porter.sh").path, "install", source.path, "--name", name]
@@ -151,7 +210,8 @@ final class PortJob: ObservableObject {
             Task { @MainActor in self?.ended(proc.terminationStatus) }
         }
         log = []; running = true; finished = false; failed = false; progress = nil
-        phase = "Starting…"
+        detail = ""
+        phase = "Preparing your game…"
         do { try p.run() } catch { append("could not start porter: \(error)\n"); ended(1); return }
         process = p
         let status = porterHome.appendingPathComponent("work/\(slug(name))/status.json")
@@ -161,6 +221,7 @@ final class PortJob: ObservableObject {
     }
 
     func cancel() {
+        cancelling = true
         process?.terminate()        // porter forwards SIGTERM to every decoder in its process group
         phase = "Cancelling…"
     }
@@ -168,13 +229,19 @@ final class PortJob: ObservableObject {
     private func append(_ text: String) {
         for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
             log.append(String(line))
-            if line.hasPrefix("[porter] ") { phase = String(line.dropFirst(9)) }
+            guard running, !cancelling, line.hasPrefix("[porter] ") else { continue }
+            let message = line.dropFirst(9)
+            if message.hasPrefix("copying game") { phase = "Copying game files…" }
+            else if message.hasPrefix("downloading") { phase = "Downloading support files…" }
+            else if message.hasPrefix("unpacking") { phase = "Unpacking support files…" }
+            else if message.hasPrefix("creating DMG") { phase = "Creating the disk image…" }
+            else if message.hasPrefix("engine:") { phase = "Building your Mac app…" }
         }
         if log.count > 2000 { log.removeFirst(log.count - 2000) }
     }
 
     private func poll(_ url: URL) {
-        guard let data = try? Data(contentsOf: url),
+        guard running, !cancelling, let data = try? Data(contentsOf: url),
               let s = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let updated = s["updated"] as? Double, Date().timeIntervalSince1970 - updated < 30 else { return }
         let gb = { (k: String) in ((s[k] as? Double) ?? 0) / 1e9 }
@@ -187,139 +254,313 @@ final class PortJob: ObservableObject {
             progress = read / comp
             detail = archive + String(format: "unpacking %.1f of %.1f GB", read, comp)
         }
-        if let ph = s["phase"] as? String { phase = ph }
+        if s["phase"] != nil { phase = "Unpacking your game…" }
     }
 
     private func ended(_ code: Int32) {
         timer?.invalidate(); timer = nil
-        pipe_cleanup()
+        cleanUpPipe()
         running = false
         process = nil
         games = installedGames()
+        detail = ""
+        progress = nil
         if code == 0 {
-            finished = true; progress = 1; phase = "Done — \(name) is ready to play."; detail = ""
+            showLog = false
+            finished = true
+            phase = "Ready to play"
+        } else if cancelling {
+            phase = "Cancelled. You can try again when you’re ready."
         } else {
-            failed = true; phase = "Stopped (exit \(code)). See the log for details."
+            failed = true
+            phase = "Couldn’t finish the port. Check the log for details."
         }
+        cancelling = false
     }
 
-    private func pipe_cleanup() {
+    private func cleanUpPipe() {
         (process?.standardOutput as? Pipe)?.fileHandleForReading.readabilityHandler = nil
     }
 
     var appURL: URL { gamesDir.appendingPathComponent("\(name).app") }
 }
 
+private let ink = Color(red: 0.045, green: 0.13, blue: 0.29)
+private let ocean = Color(red: 0.08, green: 0.32, blue: 0.86)
+private let guide = URL(string: "https://karmsakha.github.io/mac-game-porter/#quick-start")!
+
 struct ContentView: View {
     @StateObject private var job = PortJob()
+    @State private var moreOptions = false
+    @State private var query = ""
+    @State private var invalidDrop = false
+    @Environment(\.scenePhase) private var scene
+
+    private var visibleGames: [InstalledGame] {
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = job.games.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
+        guard job.finished, let newest = matches.first(where: { $0.url.path == job.appURL.path }) else { return matches }
+        return [newest] + matches.filter { $0.id != newest.id }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                Image(systemName: "gamecontroller.fill").font(.system(size: 30)).foregroundStyle(.tint)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Mac Game Porter").font(.title2.bold())
-                    Text("Turn a Windows game or repack into a Mac app (Game Porting Toolkit · D3DMetal)")
-                        .font(.callout).foregroundStyle(.secondary)
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    banner.id("banner")
+                    if job.source != nil && !job.running && !job.finished { setup }
+                    if job.running || job.finished || job.failed || !job.log.isEmpty { activity }
+                    library
+                }
+                .padding(22)
+            }
+            .onChange(of: job.source) { _, _ in reader.scrollTo("banner", anchor: .top) }
+            .onChange(of: job.running) { _, _ in reader.scrollTo("banner", anchor: .top) }
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(minWidth: 650, minHeight: 520)
+        .onChange(of: job.source) { _, _ in moreOptions = false }
+        .onChange(of: job.finished) { _, ready in if ready { query = "" } }
+        .onChange(of: scene) { _, phase in
+            if phase == .active { job.games = installedGames() }
+        }
+        .onDrop(of: [.fileURL], isTargeted: $job.dropTargeted) { providers in
+            guard !job.running, let item = providers.first else { return false }
+            _ = item.loadObject(ofClass: URL.self) { url, _ in
+                Task { @MainActor in
+                    guard let url, (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else {
+                        invalidDrop = true
+                        return
+                    }
+                    job.choose(url)
                 }
             }
+            return true
+        }
+        .alert("Drop a game folder", isPresented: $invalidDrop) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Select the folder containing the Windows game and its data files.")
+        }
+    }
 
-            dropZone
-
-            if job.source != nil {
-                Form {
-                    TextField("Game name", text: $job.name)
-                    LabeledContent("App icon") {
-                        HStack {
-                            if let icon = job.icon {
-                                Text(icon.lastPathComponent).lineLimit(1).truncationMode(.middle)
-                                Button("Reset") { job.icon = nil }
-                            } else {
-                                Text("Automatic").foregroundStyle(.secondary)
-                            }
-                            Button("Choose Image…") { pickIcon() }
+    private var banner: some View {
+        let intro = job.source == nil
+        let height: CGFloat = intro ? 210 : 132
+        let shape = RoundedRectangle(cornerRadius: 19, style: .continuous)
+        let sky = Color(red: 0.535, green: 0.862, blue: 1)
+        return VStack(alignment: .leading, spacing: intro ? 11 : 7) {
+            Text(job.finished ? "Ready to play" : job.running ? "Creating your app" : intro ? "Add a Windows game" : "Set up your game")
+                .font(.system(size: intro ? 28 : 23, weight: .bold, design: .rounded))
+                .accessibilityAddTraits(.isHeader)
+            if let source = job.source {
+                Label(job.running || job.finished ? job.name : source.lastPathComponent,
+                      systemImage: job.running || job.finished ? "gamecontroller.fill" : "folder.fill")
+                    .lineLimit(1).truncationMode(.middle).help(source.path)
+            } else {
+                Text("Drop your game folder here to turn it\ninto a Mac app.")
+                    .font(.system(size: 15, weight: .medium)).lineSpacing(2)
+            }
+            if !job.running {
+                HStack(spacing: 14) {
+                    if job.finished {
+                        Button { job.reset() } label: { Label("Add Another Game", systemImage: "plus") }
+                            .buttonStyle(PrimaryAction())
+                    } else {
+                        Button { pickFolder() } label: {
+                            Label(intro ? "Choose Folder…" : "Change Folder…", systemImage: "folder.fill")
+                                .fontWeight(.semibold)
+                        }
+                        .buttonStyle(PrimaryAction(large: intro))
+                        .keyboardShortcut("o")
+                        if !intro {
+                            Button("Clear") { job.reset() }.buttonStyle(.plain).help("Remove this selection")
                         }
                     }
-                    Picker("Game runtime", selection: $job.useStaging) {
-                        Text("Game Porting Toolkit · D3DMetal").tag(false)
-                        Text("Wine Staging · Compatibility").tag(true)
-                    }
-                    if job.useStaging {
-                        Text("Uses separate saves and no D3DMetal. Try this if Unity fails to load IL2CPP.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Toggle("Also create a self-contained DMG (for another Mac)", isOn: $job.makeDMG)
                 }
-                .disabled(job.running)
+                .padding(.top, intro ? 5 : 2)
             }
-
-            if job.innoextractMissing {
-                Label("Repacks need innoextract. Install it with: brew install innoextract", systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
+        }
+        .foregroundStyle(ink)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, 26).padding(.trailing, height * 0.95)
+        .frame(height: height)
+        .background(alignment: .trailing) {
+            Image(nsImage: NSImage(contentsOf: resource("valley.webp")) ?? NSImage())
+                .resizable().interpolation(.none).scaledToFit().frame(height: height)
+                .overlay(LinearGradient(stops: [
+                    .init(color: sky, location: 0), .init(color: sky, location: 0.13),
+                    .init(color: sky.opacity(0), location: 0.55)
+                ], startPoint: .leading, endPoint: .trailing))
+        }
+        .background(sky)
+        .clipShape(shape)
+        .overlay {
+            if job.dropTargeted && !job.running {
+                shape.fill(ink.opacity(0.9))
+                    .overlay(Label("Drop your game folder", systemImage: "folder.badge.plus")
+                        .font(.title2.bold()).foregroundStyle(.white))
             }
+        }
+    }
 
-            statusArea
+    @ViewBuilder private var setup: some View {
+        if job.checking {
+            HStack { ProgressView().controlSize(.small); Text("Checking your folder…") }
+        } else if !job.validSource || job.innoextractMissing {
+            Label(job.innoextractMissing ? "Download the full Mac Game Porter app to unpack this game." : job.phase,
+                  systemImage: "exclamationmark.triangle.fill").foregroundStyle(.primary)
+        } else {
+            VStack(alignment: .leading, spacing: 13) {
+                HStack(spacing: 16) {
+                    if let url = job.icon, let image = NSImage(contentsOf: url) {
+                        Image(nsImage: image).resizable().scaledToFit().frame(width: 56, height: 56)
+                            .accessibilityLabel("Custom icon")
+                    } else {
+                        Image(systemName: "gamecontroller.fill").font(.system(size: 28))
+                            .foregroundStyle(.blue).frame(width: 56, height: 56)
+                            .background(.blue.opacity(0.11), in: RoundedRectangle(cornerRadius: 13))
+                            .accessibilityHidden(true)
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Game name").font(.headline)
+                        TextField("Game name", text: $job.name).labelsHidden().controlSize(.large)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(job.icon == nil ? "Automatic icon" : "Custom icon").font(.headline)
+                        HStack {
+                            Button("Choose Image…") { pickIcon() }
+                            if job.icon != nil { Button("Reset") { job.icon = nil } }
+                        }
+                    }
+                }
+                if job.games.contains(where: { slug($0.name) == slug(job.name) }) {
+                    Label("This name uses an existing game’s files. Choose a different name for a new game.",
+                          systemImage: "info.circle").foregroundStyle(.secondary)
+                }
+                Divider()
+                DisclosureGroup("More Options", isExpanded: $moreOptions) {
+                    VStack(alignment: .leading, spacing: 9) {
+                        Picker("Game runtime", selection: $job.useStaging) {
+                            Text("Game Porting Toolkit · D3DMetal").tag(false)
+                            Text("Wine Staging · Compatibility").tag(true)
+                        }
+                        .fixedSize()
+                        Text(job.useStaging
+                             ? "Uses separate saves and no D3DMetal. Try this if Unity fails to load IL2CPP."
+                             : "Keep the default for most games. Changing this setting switches save folders.")
+                            .foregroundStyle(.secondary)
+                        Toggle("Also create a disk image (.dmg) for another Mac", isOn: $job.makeDMG)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+                }
+                HStack(spacing: 12) {
+                    if let error = job.nameError {
+                        Label(error, systemImage: "exclamationmark.circle")
+                    } else if job.useStaging || job.makeDMG {
+                        Text([job.useStaging ? "Wine Staging · Separate saves" : nil,
+                              job.makeDMG ? "Export DMG" : nil].compactMap { $0 }.joined(separator: "  ·  "))
+                    } else {
+                        Label(job.phase, systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button { job.start() } label: { Label("Port Game", systemImage: "arrow.right.circle.fill").fontWeight(.semibold) }
+                        .keyboardShortcut(.defaultAction).buttonStyle(PrimaryAction())
+                        .disabled(job.nameError != nil)
+                }
+            }.panel()
+        }
+    }
 
-            HStack {
+    private var activity: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
                 if job.running {
-                    Button("Cancel", role: .cancel) { job.cancel() }
-                } else {
-                    Button("Port Game") { job.start() }
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(job.source == nil || job.name.trimmingCharacters(in: .whitespaces).isEmpty || job.innoextractMissing)
-                }
-                if job.finished {
-                    Button("Play") { NSWorkspace.shared.open(job.appURL) }
+                    Text(job.phase).font(.headline)
+                    Spacer()
+                    Button("Cancel", role: .cancel) { job.cancel() }.disabled(job.cancelling)
+                } else if job.finished {
+                    Label(job.makeDMG ? "App and disk image saved in your Games folder" : "Saved in your Games folder",
+                          systemImage: "checkmark.circle.fill").foregroundStyle(.primary)
+                    Spacer()
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([job.appURL]) }
+                } else {
+                    Label(job.phase, systemImage: job.failed ? "exclamationmark.triangle" : "info.circle")
+                    Spacer()
                 }
-                Spacer()
                 Button(job.showLog ? "Hide Log" : "Show Log") { job.showLog.toggle() }
             }
-
+            if job.running {
+                ProgressView(value: job.progress).progressViewStyle(.linear)
+                Text(job.detail.isEmpty ? "The first port needs internet and can take a few minutes." : job.detail)
+                    .foregroundStyle(.secondary)
+            }
             if job.showLog { logView }
-
-            Divider()
-            ScrollView { gamesList }.frame(minHeight: 100)
-        }
-        .padding(20)
-        .frame(minWidth: 620, minHeight: 520, maxHeight: .infinity, alignment: .top)
+        }.panel()
     }
 
-    private var dropZone: some View {
-        RoundedRectangle(cornerRadius: 12)
-            .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [6]))
-            .foregroundStyle(job.dropTargeted ? Color.accentColor : .secondary.opacity(0.5))
-            .background(RoundedRectangle(cornerRadius: 12).fill(job.dropTargeted ? Color.accentColor.opacity(0.08) : .clear))
-            .frame(height: 88)
-            .overlay {
-                VStack(spacing: 6) {
-                    if let src = job.source {
-                        Text(src.lastPathComponent).font(.headline).lineLimit(1).truncationMode(.middle)
-                        Text(src.deletingLastPathComponent().path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
-                    } else {
-                        Text("Drop a repack or game folder here").font(.headline)
+    private var library: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(job.games.isEmpty ? "How to play" : "Your games").font(.system(size: 21, weight: .bold, design: .rounded)).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if job.games.count > 4 || !query.isEmpty {
+                    TextField("Search games", text: $query).textFieldStyle(.roundedBorder).frame(maxWidth: 174)
+                }
+                Link(destination: guide) { Label("Quick guide", systemImage: "questionmark.circle") }
+            }
+            if job.games.isEmpty {
+                VStack(alignment: .leading, spacing: 15) {
+                    tip("folder.fill", .blue, "Choose a folder", "Include the game’s .exe and all its files, or a full installer with its archives.")
+                    tip("wand.and.stars", .purple, "Click Port Game", "Check the name and icon. Stay online for your first game.")
+                    tip("play.fill", .green, "Play your game", "Your games will appear here and in the Games folder on your Mac.")
+                }.panel()
+            } else if visibleGames.isEmpty {
+                HStack {
+                    Text("No games match your search.").foregroundStyle(.secondary)
+                    Button("Clear Search") { query = "" }
+                }
+            } else {
+                LazyVStack(spacing: 10) {
+                    ForEach(visibleGames) { game in
+                        HStack(spacing: 12) {
+                            Image(nsImage: game.image)
+                                .resizable().frame(width: 44, height: 44).accessibilityHidden(true)
+                            Text(game.name).font(.headline).lineLimit(2).help(game.name)
+                            Spacer()
+                            if let folder = game.updateSource {
+                                Button("Update App…") { job.choose(folder, updating: game) }.disabled(job.running)
+                            }
+                            if !game.tools.isEmpty {
+                                Menu("Tools") {
+                                    ForEach(game.tools, id: \.self) { tool in Button(tool) { game.runTool(tool) } }
+                                }.fixedSize().help("Close the game first, then open a companion program.")
+                            }
+                            Button { NSWorkspace.shared.activateFileViewerSelecting([game.url]) } label: {
+                                Label("Show in Finder", systemImage: "folder").labelStyle(.iconOnly)
+                            }.help("Show in Finder")
+                            Button { NSWorkspace.shared.open(game.url) } label: { Label("Play", systemImage: "play.fill") }
+                                .buttonStyle(PrimaryAction())
+                                .keyboardShortcut(job.finished && game.url.path == job.appURL.path ? .defaultAction : nil)
+                        }
+                        .padding(.horizontal, 15).padding(.vertical, 11)
+                        .background(.background, in: RoundedRectangle(cornerRadius: 14))
                     }
-                    Button(job.source == nil ? "Choose Folder…" : "Change…") { pickFolder() }.disabled(job.running)
                 }
-                .padding(.horizontal)
             }
-            .onDrop(of: [.fileURL], isTargeted: $job.dropTargeted) { providers in
-                guard !job.running, let item = providers.first else { return false }
-                _ = item.loadObject(ofClass: URL.self) { url, _ in
-                    if let url, url.hasDirectoryPath { Task { @MainActor in job.choose(url) } }
-                }
-                return true
-            }
+        }
     }
 
-    private var statusArea: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(job.phase).font(.callout).foregroundStyle(job.failed ? .red : .primary).lineLimit(2)
-            if job.running || job.finished {
-                if let p = job.progress { ProgressView(value: p) } else { ProgressView().progressViewStyle(.linear) }
+    private func tip(_ symbol: String, _ tint: Color, _ title: String, _ detail: String) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: symbol).font(.system(size: 18, weight: .medium))
+                .frame(width: 38, height: 38).foregroundStyle(tint)
+                .background(tint.opacity(0.11), in: RoundedRectangle(cornerRadius: 11)).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline)
+                Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if !job.detail.isEmpty { Text(job.detail).font(.caption).foregroundStyle(.secondary) }
-        }
+        }.accessibilityElement(children: .combine)
     }
 
     private var logView: some View {
@@ -339,41 +580,6 @@ struct ContentView: View {
         }
     }
 
-    private var gamesList: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Your games").font(.headline)
-            if job.games.isEmpty {
-                Text("Ported games appear here (they live in ~/Games).").font(.callout).foregroundStyle(.secondary)
-            }
-            ForEach(job.games) { g in
-                HStack {
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: g.url.path)).resizable().frame(width: 28, height: 28)
-                    Text(g.name)
-                    Spacer()
-                    if let folder = g.updateSource {
-                        Button("Update App…") {
-                            job.choose(folder)
-                            job.name = g.name
-                            job.phase = "Quit the game, then press Port Game to rebuild the app using your installed files."
-                        }
-                        .disabled(job.running)
-                    }
-                    if !g.tools.isEmpty {
-                        Menu("Tools") {
-                            ForEach(g.tools, id: \.self) { tool in
-                                Button(tool) { g.runTool(tool) }
-                            }
-                        }
-                        .fixedSize()
-                        .help("Close the game first, then open a companion program with the same settings.")
-                    }
-                    Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([g.url]) }
-                    Button("Play") { NSWorkspace.shared.open(g.url) }
-                }
-            }
-        }.frame(maxWidth: .infinity, alignment: .leading)
-    }
-
     private func pickIcon() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png, .jpeg, .ico, .icns]
@@ -386,8 +592,32 @@ struct ContentView: View {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.prompt = "Choose"
-        panel.message = "Choose a FitGirl-style repack folder (setup.exe + .bin files) or an installed Windows game folder"
+        panel.message = "Choose the folder with the game’s .exe and data files, or a complete setup.exe and .bin set."
         if panel.runModal() == .OK, let url = panel.url { job.choose(url) }
+    }
+}
+
+private struct PrimaryAction: ButtonStyle {
+    var large = false
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: large ? 15 : 13, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, large ? 18 : 14)
+            .frame(height: large ? 38 : 32)
+            .background((configuration.isPressed ? ink : ocean).opacity(enabled ? 1 : 0.45), in: Capsule())
+            .contentShape(Capsule())
+    }
+}
+
+private extension View {
+    func panel() -> some View {
+        self.frame(maxWidth: .infinity, alignment: .leading)
+            .padding(18)
+            .background(.background, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.primary.opacity(0.10)))
     }
 }
 
@@ -395,6 +625,7 @@ struct ContentView: View {
 struct MacGamePorterApp: App {
     var body: some Scene {
         WindowGroup("Mac Game Porter") { ContentView() }
+            .defaultSize(width: 740, height: 580)
             .windowResizability(.contentMinSize)
     }
 }
