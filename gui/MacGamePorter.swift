@@ -1,4 +1,4 @@
-// Mac Game Porter — GUI for porter.sh (install a Windows game / FreeArc repack as a Mac app).
+// Foxskip — GUI for porter.sh (install a Windows game / FreeArc repack as a Mac app).
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -110,7 +110,19 @@ final class PortJob: ObservableObject {
     @Published var progress: Double? = nil
     @Published var detail = ""
     @Published var log: [String] = []
-    @Published var games = installedGames()
+    @Published var games = [InstalledGame]()
+    private var libraryScan: Task<Void, Never>?
+
+    // Scanning a custom library can block on an external drive or a permission dialog.
+    func refreshGames() {
+        libraryScan?.cancel()
+        libraryScan = Task { [weak self] in
+            let current = await Task.detached(priority: .userInitiated) { installedGames() }.value
+            guard !Task.isCancelled else { return }
+            self?.games = current
+        }
+    }
+
     private var process: Process?
     private var timer: Timer?
 
@@ -262,7 +274,7 @@ final class PortJob: ObservableObject {
         cleanUpPipe()
         running = false
         process = nil
-        games = installedGames()
+        refreshGames()
         detail = ""
         progress = nil
         if code == 0 {
@@ -321,8 +333,8 @@ struct ContentView: View {
         .frame(minWidth: 650, minHeight: 520)
         .onChange(of: job.source) { _, _ in moreOptions = false }
         .onChange(of: job.finished) { _, ready in if ready { query = "" } }
-        .onChange(of: scene) { _, phase in
-            if phase == .active { job.games = installedGames() }
+        .onChange(of: scene, initial: true) { previous, phase in
+            if previous == phase || phase == .active { job.refreshGames() }
         }
         .onDrop(of: [.fileURL], isTargeted: $job.dropTargeted) { providers in
             guard !job.running, let item = providers.first else { return false }
@@ -408,7 +420,7 @@ struct ContentView: View {
         if job.checking {
             HStack { ProgressView().controlSize(.small); Text("Checking your folder…") }
         } else if !job.validSource || job.innoextractMissing {
-            Label(job.innoextractMissing ? "Download the full Mac Game Porter app to unpack this game." : job.phase,
+            Label(job.innoextractMissing ? "Download the full Foxskip app to unpack this game." : job.phase,
                   systemImage: "exclamationmark.triangle.fill").foregroundStyle(.primary)
         } else {
             VStack(alignment: .leading, spacing: 13) {
@@ -622,9 +634,9 @@ private extension View {
 }
 
 @main
-struct MacGamePorterApp: App {
+struct FoxskipApp: App {
     var body: some Scene {
-        WindowGroup("Mac Game Porter") { ContentView() }
+        WindowGroup("Foxskip") { ContentView() }
             .defaultSize(width: 740, height: 580)
             .windowResizability(.contentMinSize)
     }

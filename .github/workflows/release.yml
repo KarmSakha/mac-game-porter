@@ -1,11 +1,12 @@
-name: release
+name: Verify release build
 
 on:
+  workflow_dispatch:
   push:
     tags: ['v*']
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
@@ -51,18 +52,11 @@ jobs:
       - name: Build app (native tools + SwiftUI bundle + bundled innoextract/python)
         run: gui/build.sh build
 
-      - name: Package DMG and zip
+      # Publishing happens from the Developer ID archive on the signing Mac.
+      # Never substitute the ad hoc build for a notarized download.
+      - name: Verify the app and run offline tests
         run: |
-          mkdir -p build/dmg-src
-          cp -R "build/Mac Game Porter.app" build/dmg-src/
-          ln -s /Applications build/dmg-src/Applications
-          hdiutil create -volname "Mac Game Porter" -srcfolder build/dmg-src \
-            -ov -format UDZO build/MacGamePorter.dmg
-          ditto -c -k --keepParent "build/Mac Game Porter.app" build/MacGamePorter.zip
-
-      - name: Publish GitHub release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: >
-          gh release create "$GITHUB_REF_NAME" --generate-notes
-          build/MacGamePorter.dmg build/MacGamePorter.zip
+          codesign --verify --deep --strict build/Foxskip.app
+          test -f build/Foxskip.app/Contents/Resources/AppIcon.icns
+          build/Foxskip.app/Contents/Resources/tools/python/bin/python3 -B -m unittest discover -s tests
+          tests/test_gui.sh
