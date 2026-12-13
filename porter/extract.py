@@ -4,11 +4,13 @@ Stages are connected with pipes, so nothing touches the disk except where a deco
 requires a seekable input file (xtool/rtool); there the chain is cut into segments and
 the intermediate is written once, then read back by the seeking decoder.
 """
+from contextlib import ExitStack
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -35,13 +37,19 @@ class Extractor:
         self.prefix = self.work / 'decoder-prefix'
         self.status_path = Path(status_path) if status_path else self.work / 'status.json'
         self.status = {}
+        self.helper_files = set()
+        self.total_bytes = self.completed_bytes = self.resume_bytes = 0
         for d in (self.tmp, self.logs, self.out):
             d.mkdir(parents=True, exist_ok=True)
 
     # ---------- environment ----------
     def prepare(self):
         payload = repack.extract_payload(self.source, self.work / 'payload')
-        self.unpack = self.prefix / 'drive_c/unpack'
+        # Isolate temporary tools for every attempt, including retries after
+        # a partial decode or an upgrade from the old flat unpack directory.
+        drive = self.prefix / 'drive_c'
+        drive.mkdir(parents=True, exist_ok=True)
+        self.unpack = Path(tempfile.mkdtemp(dir=drive, prefix='unpack-'))
         wine = paths.DECODER_WINE / 'bin'
         self.env = dict(os.environ, WINEPREFIX=str(self.prefix), PORTER_WINE=str(wine),
                         PORTER_UNPACK=str(self.unpack), TMPDIR=str(self.tmp), WINEDEBUG='-all',
@@ -53,8 +61,7 @@ class Extractor:
             subprocess.run([str(wine / 'wine'), 'wineboot', '-i'], env=self.env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             subprocess.run([str(wine / 'wineserver'), '-w'], env=self.env, check=False)
-        if not self.unpack.exists():
-            shutil.copytree(payload, self.unpack)
+        shutil.copytree(payload, self.unpack, dirs_exist_ok=True)
         shutil.copy2(paths.TOOLS / 'clshost.exe', self.unpack / 'clshost.exe')
         self.ini = repack.parse_arc_ini(self.unpack)
         # A persistent server avoids start-up races when several Wine decoders launch at once.
@@ -63,8 +70,14 @@ class Extractor:
     def shutdown(self):
         subprocess.run([str(paths.DECODER_WINE / 'bin/wineserver'), '-k'], env=self.env, check=False,
                        stderr=subprocess.DEVNULL)
+        shutil.rmtree(self.unpack, ignore_errors=True)
 
     def update(self, **kw):
+        if self.total_bytes:
+            kw.update(overall_written=self.completed_bytes + kw.get('written', 0),
+                      overall_total=self.total_bytes, resume_bytes=self.resume_bytes,
+                      elapsed=time.monotonic() - self.started,
+                      run_id=os.environ.get('PORTER_RUN_ID', ''))
         self.status.update(kw, updated=time.time())
         tmp = self.status_path.with_suffix('.tmp')
         tmp.write_text(json.dumps(self.status))
@@ -75,7 +88,7 @@ class Extractor:
 
     # ---------- stage processes ----------
     def stage_argv(self, stage, infile=None, outfile=None):
-        nice = ['/usr/bin/nice', '-n', '10']
+        nice = ['/usr/bin/nice', '-n', '10'] if os.getenv('PORTER_CONSERVE') == '1' else []
         if stage.kind in ('files', '4x4') or (stage.kind == 'pipe' and stage.header):
             return nice + [sys.executable, '-m', 'porter.stagerun', json.dumps(stage.to_json())]
         if stage.kind == 'seek':
@@ -84,27 +97,33 @@ class Extractor:
 
     def start_segment(self, segment, source, label, index):
         procs, prev_out, feeder, progress = [], None, None, {'read': 0}
+        wine_started = False
         for i, stage in enumerate(segment):
+            if stage.kind != 'native':
+                if wine_started:
+                    time.sleep(0.5)   # stagger Wine launches only
+                wine_started = True
             name = stage.method.split(':')[0]
-            log_f = open(self.logs / f'{label}.seg{index}.{i}.{name}.log', 'wb')
+            log_path = self.logs / f'{label}.seg{index}.{i}.{name}.log'
             if i == 0 and stage.kind == 'seek':
                 fifo = self.tmp / f'{label}.seg{index}.fifo'
                 fifo.unlink(missing_ok=True)
                 os.mkfifo(fifo)
-                p = subprocess.Popen(self.stage_argv(stage, source[1], fifo), env=self.env,
-                                     cwd=self.unpack, stdin=subprocess.DEVNULL,
-                                     stdout=subprocess.DEVNULL, stderr=log_f)
+                with log_path.open('wb') as errors:
+                    p = subprocess.Popen(self.stage_argv(stage, source[1], fifo), env=self.env,
+                                         cwd=self.unpack, stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL, stderr=errors)
                 procs.append(p)
                 prev_out = open(fifo, 'rb')          # blocks until the decoder opens it
                 continue
-            if i == 0 and source[0] == 'file':
-                stdin = open(source[1], 'rb')
-            elif i == 0:
-                stdin = subprocess.PIPE
-            else:
-                stdin = prev_out
-            p = subprocess.Popen(self.stage_argv(stage), stdin=stdin, stdout=subprocess.PIPE,
-                                 stderr=log_f, env=self.env, cwd=self.unpack)
+            with ExitStack() as handles:
+                errors = handles.enter_context(log_path.open('wb'))
+                if i == 0 and source[0] == 'file':
+                    stdin = handles.enter_context(open(source[1], 'rb'))
+                else:
+                    stdin = subprocess.PIPE if i == 0 else prev_out
+                p = subprocess.Popen(self.stage_argv(stage), stdin=stdin, stdout=subprocess.PIPE,
+                                     stderr=errors, env=self.env, cwd=self.unpack)
             if i == 0 and source[0] == 'archive':
                 feeder = threading.Thread(target=self.feed, args=(source, p.stdin, progress), daemon=True)
                 feeder.start()
@@ -112,7 +131,6 @@ class Extractor:
                 prev_out.close()
             procs.append(p)
             prev_out = p.stdout
-            time.sleep(0.5)                           # stagger Wine start-ups
         return procs, prev_out, feeder, progress
 
     @staticmethod
@@ -157,7 +175,7 @@ class Extractor:
         files = block['files']
         total = sum(f['size'] for f in files if not f['dir'])
         source = ('archive', archive, block['offset'], block['compsize'])
-        started, temps = time.time(), []
+        started, temps = time.monotonic(), []
         log(f'{label}: {block["method"]} -> ' + ' | '.join(f'{s.method}[{s.kind}]' for s in stages))
 
         for si, segment in enumerate(segments[:-1]):
@@ -168,11 +186,12 @@ class Extractor:
                 while buf := out.read(CHUNK):
                     o.write(buf)
                     done += len(buf)
-                    if time.time() - last > 2:
-                        last = time.time()
+                    if time.monotonic() - last > 1:
+                        last = time.monotonic()
                         self.update(phase=f'{label}: unpacking (step {si + 1}/{len(segments)})',
                                     read=progress['read'], compsize=block['compsize'], intermediate=done,
                                     written=0, total=total, seconds=int(last - started))
+            out.close()
             self.finish(procs, feeder, progress, label)
             if source[0] == 'file':
                 os.unlink(source[1])
@@ -182,7 +201,9 @@ class Extractor:
         procs, out, feeder, progress = self.start_segment(segments[-1], source, label, len(segments) - 1)
         written, last = 0, 0
         for f in files:
-            dest = self.out / f['path']
+            name = repack.relative_name(f['path'])
+            helper = (archive, name.casefold()) in self.helper_files
+            dest = (self.unpack if helper else self.out) / name
             if f['dir']:
                 dest.mkdir(parents=True, exist_ok=True)
                 continue
@@ -197,8 +218,8 @@ class Extractor:
                     o.write(buf)
                     left -= len(buf)
                     written += len(buf)
-                    if time.time() - last > 2:
-                        last = time.time()
+                    if time.monotonic() - last > 1:
+                        last = time.monotonic()
                         self.update(phase=f'{label}: writing (step {len(segments)}/{len(segments)})',
                                     file=f['path'], written=written, total=total,
                                     read=progress['read'] if source[0] == 'archive' else block['compsize'],
@@ -212,40 +233,85 @@ class Extractor:
             t.unlink(missing_ok=True)
         for fifo in self.tmp.glob(f'{label}.seg*.fifo'):
             fifo.unlink()
-        log(f'{label}: {written / 1e9:.2f} GB in {time.time() - started:.0f}s')
+        self.update(phase=f'{label}: complete', written=written, total=total,
+                    seconds=int(time.monotonic() - started))
+        self.completed_bytes += written
+        log(f'{label}: {written / 1e9:.2f} GB in {time.monotonic() - started:.0f}s')
 
     def run(self):
-        self.prepare()
+        try:
+            self.prepare()
+            self.extract_archives()
+        finally:
+            if hasattr(self, 'unpack'):
+                self.shutdown()
+
+    def extract_archives(self):
         state_file = self.work / 'extracted.json'
         done = json.loads(state_file.read_text()) if state_file.exists() else []
-        try:
-            archives = repack.find_archives(self.source)
-            for n, archive in enumerate(archives, 1):
-                self.status.update(archive=archive.name, archive_index=n, archive_count=len(archives))
-                if archive.name in done:
-                    log(f'{archive.name}: already extracted')
+        log('checking archive dependencies')
+        archives = {a: repack.map_archive(a) for a in repack.find_archives(self.source)}
+        if not archives:
+            raise SystemExit('No game archives found in the selected folder.')
+        order, self.helper_files = repack.decoder_plan(archives, self.unpack, self.ini)
+        prepared = set(order)
+        # Each block counts once, including tools extracted out of order.
+        # On a retry, previously written data contributes to the progress bar
+        # but must not inflate the speed estimate for this run.
+        sizes = {(archive, i): sum(f['size'] for f in block['files'] if not f['dir'])
+                 for archive, blocks in archives.items() for i, block in enumerate(blocks)
+                 if block['compsize']}
+        self.total_bytes = sum(sizes.values())
+        self.resume_bytes = sum(size for key, size in sizes.items()
+                                if key[0].name in done and key not in prepared)
+        self.completed_bytes = self.resume_bytes
+        self.started = time.monotonic()
+        self.status = {'preparing': True, 'archive_count': len(archives)}
+        log(f'Automatic decoder limit: {repack.automatic_workers()} workers')
+        for archive, i in order:
+            # Even a completed archive may contain a decoder for a pending
+            # one. Recreate these files from the source on every retry.
+            log(f'preparing unpacking tools from {archive.name}')
+            self.extract_block(archive, archives[archive][i], f'{archive.stem}#{i}')
+        self.status['preparing'] = False
+        for n, (archive, blocks) in enumerate(archives.items(), 1):
+            self.status.update(archive=archive.name, archive_index=n, archive_count=len(archives))
+            if archive.name in done:
+                log(f'{archive.name}: already extracted')
+                continue
+            for i, block in enumerate(blocks):
+                if (archive, i) in prepared:
                     continue
-                for i, block in enumerate(repack.map_archive(archive)):
-                    if block['compsize'] == 0:
-                        for f in block['files']:
-                            if f['dir']:
-                                (self.out / f['path']).mkdir(parents=True, exist_ok=True)
-                        continue
-                    self.extract_block(archive, block, f'{archive.stem}#{i}')
-                done.append(archive.name)
-                state_file.write_text(json.dumps(done))
-        finally:
-            self.shutdown()
-        self.verify()
+                if not block['compsize']:
+                    for f in block['files']:
+                        if f['dir']:
+                            name = repack.relative_name(f['path'])
+                            if not any(a == archive and path.startswith(name.casefold() + '/')
+                                       for a, path in self.helper_files):
+                                (self.out / name).mkdir(parents=True, exist_ok=True)
+                    continue
+                self.extract_block(archive, block, f'{archive.stem}#{i}')
+            done.append(archive.name)
+            self.write_state(state_file, done)
+        self.verify(archives)
+        self.update(phase='verified', written=0, total=0)
 
-    def verify(self):
+    @staticmethod
+    def write_state(state_file, done):
+        tmp = state_file.with_suffix('.tmp')
+        tmp.write_text(json.dumps(done))
+        os.replace(tmp, state_file)
+
+    def verify(self, archives):
         bad, count, total = [], 0, 0
-        for archive in repack.find_archives(self.source):
-            for block in repack.map_archive(archive):
+        for archive, blocks in archives.items():
+            for block in blocks:
                 for f in block['files']:
                     if f['dir']:
                         continue
-                    p = self.out / f['path']
+                    name = repack.relative_name(f['path'])
+                    helper = (archive, name.casefold()) in self.helper_files
+                    p = (self.unpack if helper else self.out) / name
                     count += 1
                     total += f['size']
                     if not p.is_file() or p.stat().st_size != f['size']:

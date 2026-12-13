@@ -9,7 +9,16 @@ export PORTER_HOME="$scratch/data" PORTER_GAMES="$scratch/games"
 mkdir -p "$scratch/porter-src"
 cat > "$scratch/porter-src/porter.sh" <<'STUB'
 print -rl -- "$@" > "$PORTER_HOME/arguments"
-[[ "$4" == "Stop Here" ]] && exit 1
+if [[ "$4" == "Stop Here" ]]; then
+    print -u2 'Missing unpacking tool: decoder.exe. Choose the complete installer folder.'
+    sleep 0.15
+    exit 1
+fi
+mkdir -p "$PORTER_HOME/work/my-game"
+cat > "$PORTER_HOME/work/my-game/status.json" <<DATA
+{"run_id":"$PORTER_RUN_ID","updated":$(date +%s),"phase":"writing","elapsed":20,"resume_bytes":0,"overall_written":100000000,"overall_total":1000000000,"preparing":false}
+DATA
+sleep 2
 print '[porter] app ready'
 exit 0
 STUB

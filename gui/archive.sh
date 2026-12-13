@@ -4,14 +4,14 @@
 set -euo pipefail
 out="${1:?pass the build directory}"
 out="${out:A}"
-archive="$out/Mac Game Porter.xcarchive"
+archive="$out/SiyaFox.xcarchive"
 : "${SIGN_IDENTITY:?select a Developer ID Application identity}"
-[[ -d "$out/Mac Game Porter.app" && ! -e "$archive" ]] || { echo "Use a fresh build directory containing Mac Game Porter.app." >&2; exit 1; }
+[[ -d "$out/SiyaFox.app" && ! -e "$archive" ]] || { echo "Use a fresh build directory containing SiyaFox.app." >&2; exit 1; }
 scratch=$(mktemp -d "$out/.porter-archive.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
-app="$scratch/Products/Applications/Mac Game Porter.app"
+app="$scratch/Products/Applications/SiyaFox.app"
 mkdir -p "${app:h}"
-ditto "$out/Mac Game Porter.app" "$app"
+ditto "$out/SiyaFox.app" "$app"
 plist="$app/Contents/Info.plist"
 version=$(plutil -extract CFBundleShortVersionString raw "$plist")
 build=$(plutil -extract CFBundleVersion raw "$plist")
@@ -43,10 +43,10 @@ python3 - "$scratch" "$identity" "$team" "$bundle" "$version" "$build" <<'PY'
 import datetime, plistlib, sys
 from pathlib import Path
 archive, identity, team, bundle, version, build = sys.argv[1:]
-props = dict(ApplicationPath='Applications/Mac Game Porter.app', CFBundleIdentifier=bundle,
+props = dict(ApplicationPath='Applications/SiyaFox.app', CFBundleIdentifier=bundle,
              CFBundleShortVersionString=version, CFBundleVersion=build, SigningIdentity=identity,
-             Team=team, Architectures=['arm64'], IconPaths=['Applications/Mac Game Porter.app/Contents/Resources/AppIcon.icns'])
-metadata = dict(ArchiveVersion=2, Name='Mac Game Porter', SchemeName='Mac Game Porter', ApplicationProperties=props,
+             Team=team, Architectures=['arm64'], IconPaths=['Applications/SiyaFox.app/Contents/Resources/AppIcon.icns'])
+metadata = dict(ArchiveVersion=2, Name='SiyaFox', SchemeName='SiyaFox', ApplicationProperties=props,
                 CreationDate=datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None))
 (Path(archive) / 'Info.plist').write_bytes(plistlib.dumps(metadata))
 options = dict(method='developer-id', destination='upload', signingStyle='manual',

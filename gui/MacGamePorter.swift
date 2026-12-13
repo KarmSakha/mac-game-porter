@@ -1,4 +1,4 @@
-// Mac Game Porter — GUI for porter.sh (install a Windows game / FreeArc repack as a Mac app).
+// SiyaFox — GUI for porter.sh (install a Windows game / FreeArc repack as a Mac app).
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -90,6 +90,128 @@ func installedGames() -> [InstalledGame] {
         .sorted { $0.lastPathComponent < $1.lastPathComponent }.map(InstalledGame.init)
 }
 
+// The backend reports cumulative output across all archives. Keep the recent
+// rate separate from the longer average used for a less jumpy estimate.
+struct ExtractionSample: Decodable {
+    var runID: String
+    var phase: String
+    var updated: Double
+    var elapsed: Double
+    var written: Double
+    var total: Double
+    var resumed: Double
+    var preparing: Bool
+    var archiveIndex: Int?
+    var archiveCount: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case runID = "run_id", phase, updated, elapsed, preparing
+        case written = "overall_written", total = "overall_total", resumed = "resume_bytes"
+        case archiveIndex = "archive_index", archiveCount = "archive_count"
+    }
+}
+
+struct ExtractionMeter {
+    private var samples: [(seconds: Double, bytes: Double)] = []
+    private(set) var sample: ExtractionSample?
+    private(set) var rate: Double?
+    private(set) var remaining: Double?
+    private(set) var waiting = false
+
+    var fraction: Double? {
+        guard let s = sample, s.total > 0 else { return nil }
+        return min(1, max(0, s.written / s.total))
+    }
+
+    mutating func ingest(_ s: ExtractionSample, now: Double) {
+        guard s.total > 0, s.elapsed >= 0, s.written >= s.resumed, s.resumed >= 0,
+              s.written <= s.total else { return }
+        if let last = sample, last.runID != s.runID || last.elapsed > s.elapsed || last.written > s.written {
+            self = ExtractionMeter()
+        }
+        waiting = now - s.updated > 20
+        if waiting {
+            rate = nil
+            remaining = nil
+            samples.removeAll()
+            sample = s
+            return
+        }
+        if sample?.elapsed == s.elapsed { return }
+        sample = s
+        let bytes = s.written - s.resumed
+        samples.append((s.elapsed, bytes))
+        while samples.count > 2 && samples[1].seconds < s.elapsed - 20 { samples.removeFirst() }
+        rate = nil
+        remaining = nil
+        guard !s.preparing, s.phase != "verified", s.elapsed >= 2,
+              !s.phase.contains(": unpacking"), bytes > 0 else { return }
+        let average = bytes / s.elapsed
+        if let first = samples.first, s.elapsed - first.seconds >= 3 {
+            let recent = (bytes - first.bytes) / (s.elapsed - first.seconds)
+            if recent > 0 { rate = recent }
+        } else {
+            rate = average
+        }
+        if rate != nil, s.elapsed >= 12, bytes >= 1_000_000, s.total > s.written {
+            remaining = (s.total - s.written) / average
+        }
+    }
+
+    var amount: String {
+        guard let s = sample else { return "" }
+        let gb = s.total >= 1e9
+        let divisor = gb ? 1e9 : 1e6
+        return String(format: "%.2f of %.2f %@", s.written / divisor, s.total / divisor, gb ? "GB" : "MB")
+    }
+
+    var speed: String {
+        guard let rate else { return waiting ? "Processing…" : "Measuring…" }
+        return rate >= 1e6 ? String(format: "%.1f MB/s", rate / 1e6) :
+            String(format: "%.0f KB/s", rate / 1e3)
+    }
+
+    var estimate: String {
+        guard let remaining, remaining.isFinite else { return "Estimating time…" }
+        if remaining < 60 { return "Under a minute left" }
+        if remaining > 7 * 86400 { return "Over a week left" }
+        let step = remaining >= 3600 ? 5 : 1
+        let minutes = Int(ceil(remaining / (60 * Double(step)))) * step
+        let hours = minutes / 60
+        let rest = minutes % 60
+        let value = hours == 0 ? "\(rest) min" : rest == 0 ? "\(hours) hr" : "\(hours) hr \(rest) min"
+        return "About \(value) left"
+    }
+}
+
+struct ExtractionReadout: View {
+    let meter: ExtractionMeter
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(meter.amount).foregroundStyle(.secondary)
+                Spacer()
+                if let progress = meter.fraction {
+                    Text(progress >= 1 ? "100%" : String(format: "%.1f%%", min(99.9, progress * 100)))
+                        .font(.headline).foregroundStyle(.tint)
+                }
+            }
+            ProgressView(value: meter.fraction).progressViewStyle(.linear).accessibilityLabel("Game files unpacked")
+            if let s = meter.sample, !s.preparing, s.written < s.total {
+                HStack(spacing: 14) {
+                    Label(meter.speed, systemImage: "speedometer")
+                    Label(meter.estimate, systemImage: "clock")
+                        .help("Estimated time to unpack the game files. Building the app comes next.")
+                    Spacer()
+                    if let index = s.archiveIndex, let count = s.archiveCount {
+                        Text("Archive \(index) of \(count)").foregroundStyle(.secondary)
+                    }
+                }.font(.callout)
+            }
+        }.monospacedDigit()
+    }
+}
+
 @MainActor
 final class PortJob: ObservableObject {
     @Published var source: URL?
@@ -107,8 +229,8 @@ final class PortJob: ObservableObject {
     @Published var checking = false
     @Published var cancelling = false
     private var scan: Task<SourceKind, Never>?
-    @Published var progress: Double? = nil
-    @Published var detail = ""
+    @Published var meter = ExtractionMeter()
+    private var runID = ""
     @Published var log: [String] = []
     @Published var games = [InstalledGame]()
     private var libraryScan: Task<Void, Never>?
@@ -162,8 +284,7 @@ final class PortJob: ObservableObject {
         makeDMG = false
         finished = false
         failed = false
-        progress = nil
-        detail = ""
+        meter = ExtractionMeter()
         phase = ""
         log = []
         showLog = false
@@ -209,6 +330,12 @@ final class PortJob: ObservableObject {
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         env["PORTER_TOOLS"] = resource("tools").path
         env["PYTHONUNBUFFERED"] = "1"
+        runID = UUID().uuidString
+        env["PORTER_RUN_ID"] = runID
+        let system = ProcessInfo.processInfo
+        if system.isLowPowerModeEnabled || system.thermalState == .serious || system.thermalState == .critical {
+            env["PORTER_CONSERVE"] = "1"
+        }
         p.environment = env
         let pipe = Pipe()
         p.standardOutput = pipe
@@ -221,8 +348,8 @@ final class PortJob: ObservableObject {
         p.terminationHandler = { [weak self] proc in
             Task { @MainActor in self?.ended(proc.terminationStatus) }
         }
-        log = []; running = true; finished = false; failed = false; progress = nil
-        detail = ""
+        log = []; running = true; finished = false; failed = false
+        meter = ExtractionMeter()
         phase = "Preparing your game…"
         do { try p.run() } catch { append("could not start porter: \(error)\n"); ended(1); return }
         process = p
@@ -234,6 +361,7 @@ final class PortJob: ObservableObject {
 
     func cancel() {
         cancelling = true
+        meter = ExtractionMeter()
         process?.terminate()        // porter forwards SIGTERM to every decoder in its process group
         phase = "Cancelling…"
     }
@@ -243,7 +371,14 @@ final class PortJob: ObservableObject {
             log.append(String(line))
             guard running, !cancelling, line.hasPrefix("[porter] ") else { continue }
             let message = line.dropFirst(9)
-            if message.hasPrefix("copying game") { phase = "Copying game files…" }
+            if message.hasPrefix("verified ") || message.hasPrefix("engine:") ||
+                message.hasPrefix("creating DMG") || message.hasPrefix("assembling app bundle") {
+                finishExtraction()
+                phase = "Preparing your Mac app…"
+            }
+            if message.hasPrefix("checking archive dependencies") { phase = "Checking the installer files…" }
+            else if message.hasPrefix("preparing unpacking tools") { phase = "Preparing the tools to unpack your game…" }
+            else if message.hasPrefix("copying game") { phase = "Copying game files…" }
             else if message.hasPrefix("downloading") { phase = "Downloading support files…" }
             else if message.hasPrefix("unpacking") { phase = "Unpacking support files…" }
             else if message.hasPrefix("creating DMG") { phase = "Creating the disk image…" }
@@ -253,30 +388,32 @@ final class PortJob: ObservableObject {
     }
 
     private func poll(_ url: URL) {
-        guard running, !cancelling, let data = try? Data(contentsOf: url),
-              let s = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let updated = s["updated"] as? Double, Date().timeIntervalSince1970 - updated < 30 else { return }
-        let gb = { (k: String) in ((s[k] as? Double) ?? 0) / 1e9 }
-        let written = gb("written"), total = gb("total"), read = gb("read"), comp = gb("compsize")
-        let archive = (s["archive_index"] as? Int).map { "Archive \($0) of \(s["archive_count"] as? Int ?? $0) · " } ?? ""
-        if written > 0, total > 0 {
-            progress = written / total
-            detail = archive + String(format: "writing %.1f of %.1f GB", written, total)
-        } else if comp > 0 {
-            progress = read / comp
-            detail = archive + String(format: "unpacking %.1f of %.1f GB", read, comp)
+        guard running, !cancelling, !runID.isEmpty, let data = try? Data(contentsOf: url),
+              let sample = try? JSONDecoder().decode(ExtractionSample.self, from: data),
+              sample.runID == runID else { return }
+        if sample.phase == "verified" {
+            finishExtraction()
+            phase = "Preparing your Mac app…"
+            return
         }
-        if s["phase"] != nil { phase = "Unpacking your game…" }
+        meter.ingest(sample, now: Date().timeIntervalSince1970)
+        phase = sample.preparing ? "Preparing the unpacking tools…" :
+            (meter.waiting ? "Working on a large block…" : "Unpacking your game…")
+    }
+
+    private func finishExtraction() {
+        runID = ""
+        timer?.invalidate()
+        timer = nil
+        meter = ExtractionMeter()
     }
 
     private func ended(_ code: Int32) {
-        timer?.invalidate(); timer = nil
+        finishExtraction()
         cleanUpPipe()
         running = false
         process = nil
         refreshGames()
-        detail = ""
-        progress = nil
         if code == 0 {
             showLog = false
             finished = true
@@ -285,7 +422,13 @@ final class PortJob: ObservableObject {
             phase = "Cancelled. You can try again when you’re ready."
         } else {
             failed = true
-            phase = "Couldn’t finish the port. Check the log for details."
+            if log.contains(where: { $0.contains("Missing unpacking tool:") }) {
+                phase = "An unpacking tool is missing. Choose the folder with the installer and all its archives."
+            } else if log.contains(where: { $0.contains("Circular unpacking dependency") || $0.contains("Ambiguous unpacking tool:") }) {
+                phase = "These archives can’t be unpacked together. Choose a single complete installer folder."
+            } else {
+                phase = "Couldn’t finish the port. Check the log for details."
+            }
         }
         cancelling = false
     }
@@ -420,7 +563,7 @@ struct ContentView: View {
         if job.checking {
             HStack { ProgressView().controlSize(.small); Text("Checking your folder…") }
         } else if !job.validSource || job.innoextractMissing {
-            Label(job.innoextractMissing ? "Download the full Mac Game Porter app to unpack this game." : job.phase,
+            Label(job.innoextractMissing ? "Download the full SiyaFox app to unpack this game." : job.phase,
                   systemImage: "exclamationmark.triangle.fill").foregroundStyle(.primary)
         } else {
             VStack(alignment: .leading, spacing: 13) {
@@ -469,6 +612,8 @@ struct ContentView: View {
                 HStack(spacing: 12) {
                     if let error = job.nameError {
                         Label(error, systemImage: "exclamationmark.circle")
+                    } else if job.failed {
+                        Text("Check the details below before retrying.").foregroundStyle(.secondary)
                     } else if job.useStaging || job.makeDMG {
                         Text([job.useStaging ? "Wine Staging · Separate saves" : nil,
                               job.makeDMG ? "Export DMG" : nil].compactMap { $0 }.joined(separator: "  ·  "))
@@ -476,7 +621,7 @@ struct ContentView: View {
                         Label(job.phase, systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button { job.start() } label: { Label("Port Game", systemImage: "arrow.right.circle.fill").fontWeight(.semibold) }
+                    Button { job.start() } label: { Label(job.failed ? "Try Again" : "Port Game", systemImage: job.failed ? "arrow.clockwise.circle.fill" : "arrow.right.circle.fill").fontWeight(.semibold) }
                         .keyboardShortcut(.defaultAction).buttonStyle(PrimaryAction())
                         .disabled(job.nameError != nil)
                 }
@@ -503,9 +648,11 @@ struct ContentView: View {
                 Button(job.showLog ? "Hide Log" : "Show Log") { job.showLog.toggle() }
             }
             if job.running {
-                ProgressView(value: job.progress).progressViewStyle(.linear)
-                Text(job.detail.isEmpty ? "The first port needs internet and can take a few minutes." : job.detail)
-                    .foregroundStyle(.secondary)
+                if job.meter.sample != nil {
+                    ExtractionReadout(meter: job.meter)
+                } else {
+                    ProgressView().progressViewStyle(.linear)
+                }
             }
             if job.showLog { logView }
         }.panel()
@@ -634,9 +781,9 @@ private extension View {
 }
 
 @main
-struct MacGamePorterApp: App {
+struct SiyaFoxApp: App {
     var body: some Scene {
-        WindowGroup("Mac Game Porter") { ContentView() }
+        WindowGroup("SiyaFox") { ContentView() }
             .defaultSize(width: 740, height: 580)
             .windowResizability(.contentMinSize)
     }
