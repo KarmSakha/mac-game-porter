@@ -10,7 +10,9 @@ Every method in a chain becomes a Stage:
 The repack's own arc.ini and cls-*.dll plugins decide which applies, so new repacks
 need no code changes as long as they use the same mechanisms.
 """
+import functools
 import json
+import os
 import re
 import shlex
 import shutil
@@ -115,10 +117,33 @@ def parse_arc_ini(unpack):
     return sections
 
 
+def relative_name(name):
+    """Use only relative, drive-free Windows names in the unpack and output folders."""
+    name = name.replace('\\', '/').rstrip('/')
+    while name.startswith('./'):
+        name = name[2:]
+    if any(part in ('', '.', '..') or ':' in part or part.endswith((' ', '.'))
+           for part in name.split('/')):
+        raise SystemExit(f'Invalid relative path in installer: {name!r}')
+    return name
+
+
 def payload_file(unpack, *names):
-    """Match the files the stage runner can actually open on Wine's C: drive."""
-    files = {p.name.lower(): p.name for p in Path(unpack).iterdir() if p.is_file()}
-    return next((files[n.lower()] for n in names if n.lower() in files), None)
+    """Resolve each path component as Wine would, even on a case-sensitive disk."""
+    root = Path(unpack)
+    for name in names:
+        current = root
+        for part in relative_name(name).split('/'):
+            if not current.is_dir():
+                break
+            child = next((p for p in current.iterdir() if p.name.casefold() == part.casefold()), None)
+            if child is None or child.is_symlink():
+                break
+            current = child
+        else:
+            if current.is_file():
+                return str(current.relative_to(root)).replace('/', '\\')
+    return None
 
 
 def decoder_file(unpack, token):
@@ -135,19 +160,67 @@ def split_4x4(method):
     raise SystemExit(f'cannot find inner method in {method}')
 
 
-def plan_stage(method, unpack, ini):
+def worker_limit(cores, memory_gib, conserve=False):
+    """Leave capacity for the game stream, macOS and other applications."""
+    cpu = max(1, cores - (2 if cores >= 6 else 1))
+    # Wine codecs can each spawn a process and hold large compression buffers.
+    memory = max(1, memory_gib // 4 if memory_gib <= 16 else (memory_gib - 8) // 2)
+    return min(cpu, memory, 4 if conserve else 8)
+
+
+def automatic_workers():
+    try:
+        memory = os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') // (1 << 30)
+    except (AttributeError, ValueError, OSError):
+        memory = 16
+    return worker_limit(os.cpu_count() or 4, memory, os.getenv('PORTER_CONSERVE') == '1')
+
+
+def block_workers():
+    value = os.getenv('PORTER_JOBS', '')
+    return max(1, min(8, int(value))) if value.isdecimal() else min(4, automatic_workers())
+
+
+@functools.lru_cache(maxsize=4)
+def native_blocks_available(tool):
+    # Older helper builds could omit an optional FreeArc codec. Probe with a
+    # tiny stored block before committing the archive's input to the pipe.
+    import struct
+    try:
+        test = subprocess.run([str(tool), '4x4:t1:storing'],
+                              input=struct.pack('<iii', 0, -1, 4) + b'test',
+                              capture_output=True, timeout=3)
+        return test.returncode == 0 and test.stdout == b'test'
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def plan_stage(method, unpack, ini, *, nested=False):
     name, _, params = method.partition(':')
     lname = name.lower()
     if lname == 'srep':
         return Stage(method, 'native', [str(paths.TOOLS / 'srep'), '-d', '-', '-'])
     if lname == '4x4':
-        _, inner = split_4x4(method)
-        return Stage(method, '4x4', inner=plan_stage(inner, unpack, ini))
+        outer, inner = split_4x4(method)
+        child = plan_stage(inner, unpack, ini, nested=True)
+        tool = paths.TOOLS / 'fa-filter'
+        if (child.kind == 'native' and child.cmd[0] == str(tool)
+                and inner.partition(':')[0] in FA_BUILTINS and native_blocks_available(tool)):
+            # One native process handles ordered parallel decoding and I/O.
+            # Override encoder concurrency, leaving the inner codec intact.
+            cmd = f'{outer}:t{block_workers()}:i0:{inner}'
+            return Stage(method, 'native', [str(tool), cmd])
+        return Stage(method, '4x4', inner=child)
     cls = payload_file(unpack, f'cls-{lname}.dll')
     if lname in ini:
         sec = ini[lname]
         cmd = sec.get('unpackcmd', '').replace('{options}', '').replace('{compressor}', name)
         argv = shlex.split(cmd.replace('<stdin>', '').replace('<stdout>', ''), posix=False)
+        # Some installers fill the job count in their setup script. We don't
+        # run setup.exe. Keep memory use bounded for large bzip3 blocks.
+        for i, arg in enumerate(argv):
+            if i and argv[i-1] == '-j' and arg.casefold() == 'fgrplc':
+                argv[i] = '2'
         # arc.ini can list a whole catalogue of tools absent from this installer.
         # Keep a shipped external tool's original header and I/O conventions.
         if cls and (not argv or not decoder_file(unpack, argv[0])):
@@ -155,8 +228,19 @@ def plan_stage(method, unpack, ini):
         if not argv:
             raise SystemExit(f'{method}: arc.ini has no unpackcmd')
         header = sec.get('header', '1') != '0'
+        # A 100% CPU request can spawn a separate Wine decoder per thread.
+        # Limit automatic requests while preserving explicit worker counts.
+        relative = relative_name(argv[0].strip('"'))
+        executable = relative.split('/')[-1].casefold()
+        if executable in ('xtool', 'xtool.exe'):
+            # For a 4x4 container the outer pool already supplies concurrency.
+            workers = 1 if nested else automatic_workers()
+            argv = [f'-t{workers}' if a.casefold() == '-t100p' else a for a in argv]
         if '<stdin>' in cmd or '<stdout>' in cmd:
-            if SEEKABLE_TOOLS.match(argv[0].strip('"')):
+            # Some installers supply separate streaming builds in versioned
+            # subfolders. Honour their stdin/stdout commands without spooling
+            # the entire game. Keep the legacy root-level seekable tools.
+            if '/' not in relative and SEEKABLE_TOOLS.match(relative):
                 dashes = [i for i, a in enumerate(argv) if a == '-']
                 if len(dashes) >= 2:
                     argv[dashes[-2]], argv[dashes[-1]] = '{in}', '{out}'
@@ -180,3 +264,74 @@ def plan_chain(chain, unpack, ini):
 def map_archive(archive):
     out = subprocess.run([str(paths.TOOLS / 'fg-arc-map'), str(archive)], check=True, capture_output=True)
     return json.loads(out.stdout)['blocks']
+
+
+def decoder_plan(archives, unpack, ini):
+    """Return prerequisite blocks in dependency order and their private tool files.
+
+    The installer can put a command and support libraries in a later volume.
+    Only follow commands actually used by data blocks, never the full catalogue.
+    """
+    files = {}
+    dependencies = {}
+    needed = {}
+    for archive, blocks in archives.items():
+        for i, block in enumerate(blocks):
+            key = (archive, i)
+            for item in block['files']:
+                name = relative_name(item['path']).casefold()
+                if not item['dir']:
+                    files.setdefault(name, []).append(key)
+            if not block['compsize']:
+                continue
+            for stage in plan_chain(block['method'], unpack, ini):
+                while stage.inner:
+                    stage = stage.inner
+                if stage.kind == 'native' or decoder_file(unpack, stage.cmd[0]):
+                    continue
+                name = relative_name(stage.cmd[0].strip('"'))
+                needed.setdefault(name, set()).add(key)
+
+    # Include the companion executables, settings and DLLs in a decoder's
+    # directory, even when the archive uses multiple solid blocks.
+    helpers = set()
+    providers = set()
+    for name, consumers in needed.items():
+        token = name.casefold()
+        if token not in files and not token.endswith('.exe'):
+            token += '.exe'
+        matches = files.get(token, [])
+        if not matches:
+            raise SystemExit(f'Missing unpacking tool: {name}. Choose the complete installer folder.')
+        if len(matches) != 1:
+            raise SystemExit(f'Ambiguous unpacking tool: {name}. Choose a single installer folder.')
+        archive, _ = matches[0]
+        folder = token.rpartition('/')[0]
+        for path, keys in files.items():
+            if path != token and not (folder and path.startswith(folder + '/')):
+                continue
+            for key in keys:
+                if key[0] != archive:
+                    continue
+                providers.add(key)
+                helpers.add((archive, path))
+                for consumer in consumers:
+                    dependencies.setdefault(consumer, set()).add(key)
+
+    order, visiting, complete = [], set(), set()
+
+    def visit(block):
+        if block in complete:
+            return
+        if block in visiting:
+            raise SystemExit(f'Circular unpacking dependency in {block[0].name}')
+        visiting.add(block)
+        for dependency in sorted(dependencies.get(block, ())):
+            visit(dependency)
+        visiting.remove(block)
+        order.append(block)
+        complete.add(block)
+
+    for block in sorted(providers):
+        visit(block)
+    return order, helpers

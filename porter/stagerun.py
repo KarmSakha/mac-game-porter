@@ -16,7 +16,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .repack import Stage, decoder_file
+from .repack import Stage, block_workers, decoder_file
 
 CHUNK = 4 << 20
 
@@ -29,11 +29,11 @@ def wine_env():
 
 
 def resolve_exe(name):
-    """Map an arc.ini program token to C:\\unpack\\<file> (case-insensitive, optional .exe)."""
+    """Resolve an arc.ini program under the current Wine decoder directory."""
     unpack = Path(os.environ['PORTER_UNPACK'])
     found = decoder_file(unpack, name)
     if found:
-        return 'C:\\unpack\\' + found
+        return 'C:\\' + unpack.name + '\\' + found
     raise SystemExit(f'decoder {name} not found in the repack payload')
 
 
@@ -157,7 +157,7 @@ def main():
     stage = Stage.from_json(__import__('json').loads(sys.argv[1]))
     stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
     if stage.kind == '4x4':
-        run_4x4(stage, stdin, stdout, int(os.environ.get('PORTER_JOBS', '4')))
+        run_4x4(stage, stdin, stdout, block_workers())
     elif stage.kind == 'files':
         work = Path(tempfile.mkdtemp(prefix='porter-files-'))
         try:

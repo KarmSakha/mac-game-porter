@@ -1,4 +1,4 @@
-# Mac Game Porter developer guide
+# SiyaFox developer guide
 
 [Back to the player guide](README.md)
 
@@ -7,7 +7,7 @@
 ```sh
 git clone https://github.com/KarmSakha/mac-game-porter.git && cd mac-game-porter
 brew install innoextract rust mingw-w64 dylibbundler   # dylibbundler bundles innoextract into the app
-gui/build.sh && cp -R "build/Mac Game Porter.app" ~/Applications/
+gui/build.sh && cp -R "build/SiyaFox.app" ~/Applications/
 ```
 
 The build uses `xcrun` for a matching compiler and macOS SDK. If your Command Line Tools cannot
@@ -62,6 +62,23 @@ digest or checksum mismatch stops installation. A newer decoder may behave diffe
    Every extracted file is checked against the archive's size table. The repack's own `unarc.dll`
    is never used: it deadlocks under Wine on macOS.
    When `arc.ini` lists a missing decoder, the matching bundled CLS plugin takes over if available.
+   For other external commands, the extractor checks all selected archive directories before
+   decoding game data. It resolves relative Windows paths, including nested version folders,
+   and extracts prerequisite blocks in dependency order. Companion tools in those folders
+   stay in a temporary Wine directory. Retries recreate the tools even for completed volumes.
+   Missing or conflicting providers stop the port with a diagnostic before game extraction.
+   In installer templates, `-j fgrplc` becomes two workers. When XTool requests all CPUs
+   the porter budgets up to eight workers based on cores and RAM. The Mac app caps that
+   budget at four and lowers process priority when a job starts in Low Power Mode or
+   under serious thermal load. Explicit thread counts are preserved.
+   FreeArc `4x4` blocks with built-in codecs stream through one parallel native helper
+   when available. Other codecs retain the ordered worker pool. Nested automatic XTool
+   jobs use one thread per outer worker.
+
+   The progress bar includes the uncompressed bytes of all blocks, counting prerequisites
+   once. Speed uses recent output. The unpacking estimate uses the average since this
+   attempt started, excluding bytes from earlier attempts. It omits downloads and app
+   packaging. The app hides estimates when progress stops updating.
 2. **Picks the executable**: Unreal (`*/Binaries/Win64/*-Shipping.exe`, skipping the bootstrap exe that
    hangs under Wine), Unity (`X.exe` next to `X_Data/`), otherwise the largest non-installer exe.
    Override with `--exe`.
@@ -122,7 +139,7 @@ out="$PWD/build/release-$(date +%Y%m%d-%H%M%S)"
 gui/build.sh "$out"
 # Set SIGN_IDENTITY to the Developer ID Application certificate name or SHA-1.
 gui/archive.sh "$out"
-xcodebuild -exportArchive -archivePath "$out/Mac Game Porter.xcarchive" \
+xcodebuild -exportArchive -archivePath "$out/SiyaFox.xcarchive" \
   -exportPath "$out/Export" -exportOptionsPlist "$out/Notarize.plist" -allowProvisioningUpdates
 ```
 
@@ -131,25 +148,31 @@ the hardened runtime. The export uses the team signed in to Xcode for direct dis
 Wait for acceptance before exporting and checking the app.
 
 ```sh
-xcodebuild -exportNotarizedApp -archivePath "$out/Mac Game Porter.xcarchive" -exportPath "$out/Accepted"
-xcrun stapler validate "$out/Accepted/Mac Game Porter.app"
-codesign --verify --strict --deep "$out/Accepted/Mac Game Porter.app"
-spctl --assess --type execute --verbose=4 "$out/Accepted/Mac Game Porter.app"
+xcodebuild -exportNotarizedApp -archivePath "$out/SiyaFox.xcarchive" -exportPath "$out/Accepted"
+xcrun stapler validate "$out/Accepted/SiyaFox.app"
+codesign --verify --strict --deep "$out/Accepted/SiyaFox.app"
+spctl --assess --type execute --verbose=4 "$out/Accepted/SiyaFox.app"
 ```
 
 Package the accepted app with `ditto -c -k --keepParent`. For a disk image, also sign
 the final image with Developer ID, submit it with `xcrun notarytool submit` using
 a local Keychain profile, then staple and validate its ticket. Verify the app again
 from each final download. Keep signing keys and distribution logs out of the repository.
-The signature covers Mac Game Porter and its bundled components. User-created game apps and
+The signature covers SiyaFox and its bundled components. User-created game apps and
 third-party Windows binaries are separate from this distribution.
+
+Publish the verified files as `SiyaFox.dmg` and `SiyaFox.zip`. Include byte-identical
+copies named `MacGamePorter.dmg` and `MacGamePorter.zip` in each release so existing
+`releases/latest/download/` links keep working. Include all four names in `checksums.txt`.
 
 ## Maintaining the player guide
 
 The static website is served from `docs/` on the default branch. The Mac app also bundles
 `docs/valley.webp`. The guide’s screenshots use a sample folder to illustrate the interface.
 Keep the labels in `docs/guide.js` and the website in sync with `gui/MacGamePorter.swift`.
-When releasing, update the version in `gui/build.sh` and the release link label in `docs/index.html`.
+When releasing, update the version in `gui/build.sh`, `README.md` and both the visible text
+and software metadata in `docs/index.html`. Keep the canonical URL and original project name
+in the guide to help players find SiyaFox through older links.
 
 To refresh the GitHub banner and button images, start a local preview from the repository root.
 

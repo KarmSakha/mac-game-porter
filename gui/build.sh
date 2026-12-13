@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Build "Mac Game Porter.app" (SwiftUI front end + bundled porter code and native tools).
+# Build "SiyaFox.app" (SwiftUI front end + bundled porter code and native tools).
 #   gui/build.sh [output-dir]      default: build/
 set -euo pipefail
 REPO="${0:A:h:h}"
@@ -7,13 +7,13 @@ OUT="${1:-$REPO/build}"
 mkdir -p "$OUT"
 STAGE=$(mktemp -d "$OUT/.porter-build.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
-APP="$STAGE/Mac Game Porter.app"
+APP="$STAGE/SiyaFox.app"
 TOOLS="$REPO/build/tools"
 
 # Use the SDK and compiler from the same developer directory, including on CLT-only Macs.
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/porter-src/docs" "$APP/Contents/Resources/tools"
 if ! xcrun --sdk macosx swiftc -O -parse-as-library -target arm64-apple-macos14 \
-     "$REPO/gui/MacGamePorter.swift" -o "$APP/Contents/MacOS/MacGamePorter"; then
+     "$REPO/gui/MacGamePorter.swift" -o "$APP/Contents/MacOS/SiyaFox"; then
   echo "SwiftUI build failed. Check xcode-select -p and xcrun --find swiftc." >&2
   echo "To try full Xcode for this build: DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer gui/build.sh" >&2
   exit 1
@@ -78,14 +78,14 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleDisplayName</key><string>Mac Game Porter</string>
-  <key>CFBundleName</key><string>Mac Game Porter</string>
+  <key>CFBundleDisplayName</key><string>SiyaFox</string>
+  <key>CFBundleName</key><string>SiyaFox</string>
   <key>CFBundleIdentifier</key><string>io.github.karmsakha.macgameporter</string>
-  <key>CFBundleExecutable</key><string>MacGamePorter</string>
+  <key>CFBundleExecutable</key><string>SiyaFox</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.4.0</string>
-  <key>CFBundleVersion</key><string>1.4.0</string>
+  <key>CFBundleShortVersionString</key><string>1.4.2</string>
+  <key>CFBundleVersion</key><string>1.4.2</string>
   <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
   <key>DTPlatformName</key><string>macosx</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
@@ -95,6 +95,6 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 codesign --force --deep -s - "$APP"
 codesign --verify --deep "$APP"
-rm -rf "$OUT/Mac Game Porter.app"
-mv "$APP" "$OUT/Mac Game Porter.app"
-echo "built: $OUT/Mac Game Porter.app"
+rm -rf "$OUT/SiyaFox.app"
+mv "$APP" "$OUT/SiyaFox.app"
+echo "built: $OUT/SiyaFox.app"

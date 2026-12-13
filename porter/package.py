@@ -71,7 +71,7 @@ def build_app(name, game_dir, info, out_dir, embed=False):
     """Assemble beside the destination so a failed build leaves an existing port intact."""
     app = Path(out_dir) / f'{name}.app'
     if app.exists() and not (app / 'Contents/Resources/porter.conf').is_file():
-        raise SystemExit(f'{app} already exists and is not a Mac Game Porter app')
+        raise SystemExit(f'{app} already exists and is not a SiyaFox app')
     with tempfile.TemporaryDirectory(dir=out_dir) as stage:
         new = Path(stage) / app.name
         assemble(new, name, game_dir, info, embed)

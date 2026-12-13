@@ -30,7 +30,7 @@ showAnswer()
 const slides = [
   {
     title: 'Choose your game folder',
-    body: 'Open the .dmg and drag Mac Game Porter into Applications. Launch it, click Choose Folder… and select the folder with your game’s .exe and data files.',
+    body: 'Open the .dmg and drag SiyaFox into Applications. Launch it, click Choose Folder… and select the folder with your game’s .exe and data files.',
     file: 'screenshot.png',
     alt: 'The start screen with Choose Folder in the blue banner.'
   },
