@@ -426,6 +426,8 @@ final class PortJob: ObservableObject {
                 phase = "An unpacking tool is missing. Choose the folder with the installer and all its archives."
             } else if log.contains(where: { $0.contains("Circular unpacking dependency") || $0.contains("Ambiguous unpacking tool:") }) {
                 phase = "These archives can’t be unpacked together. Choose a single complete installer folder."
+            } else if log.contains(where: { $0.hasPrefix("The game is incomplete.") }) {
+                phase = "This installer builds extra game files after unpacking, which SiyaFox can’t do yet."
             } else {
                 phase = "Couldn’t finish the port. Check the log for details."
             }

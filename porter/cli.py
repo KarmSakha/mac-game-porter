@@ -33,8 +33,26 @@ def extract_repack(source, name, outdir=None):
     return out, work
 
 
+def unfinished_message(source, game_dir, work):
+    """Explain what is missing when the installer builds game files after unpacking, or return None."""
+    expected = repack.installer_file_list(source, work / 'file-list')
+    extracted = [repack.relative_name(f['path']) for archive in repack.find_archives(source)
+                 for block in repack.map_archive(archive) for f in block['files'] if not f['dir']]
+    missing, scripts = repack.unfinished_files(expected, extracted, game_dir)
+    if not missing:
+        return None
+    shown = ', '.join(missing[:3]) + (f' and {len(missing) - 3} more' if len(missing) > 3 else '')
+    if not scripts:
+        log(f"note: not found after unpacking, but on the installer's file list: {shown}")
+        return None
+    return (f'The game is incomplete. This installer builds some files after unpacking, which is not '
+            f'supported yet. Missing: {shown}. The unpacked files are in {game_dir}')
+
+
 def cmd_extract(a):
-    extract_repack(a.source, Path(a.output).name, a.output)
+    out, work = extract_repack(a.source, Path(a.output).name, a.output)
+    if message := unfinished_message(a.source, out, work):
+        log(f'warning: {message}')
 
 
 def cmd_package(a):
@@ -61,6 +79,8 @@ def cmd_install(a):
     if repack.is_repack(source):
         log(f'{source.name}: FreeArc repack with {len(repack.find_archives(source))} archive(s)')
         game_dir, work = extract_repack(source, a.name)
+        if message := unfinished_message(source, game_dir, work):
+            raise SystemExit(message)
     elif source.is_dir():
         game_dir, work = paths.GAME_DATA / paths.slug(a.name), None
         if not game_dir.exists():

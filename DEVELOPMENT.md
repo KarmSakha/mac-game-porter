@@ -79,6 +79,12 @@ digest or checksum mismatch stops installation. A newer decoder may behave diffe
    once. Speed uses recent output. The unpacking estimate uses the average since this
    attempt started, excluding bytes from earlier attempts. It omits downloads and app
    packaging. The app hides estimates when progress stops updating.
+   Some installers unpack intermediate pieces and build the real game files afterwards. The porter
+   does not run those steps. It compares the result with the checksum list (`*.md5`) in the installer:
+   if listed files are missing and the archives held batch scripts that are not on the list,
+   `install` stops before building an app and `extract` prints a warning. Missing files without such
+   scripts are only noted, because optional archives may have been skipped on purpose. Only file names
+   are compared, not checksums.
 2. **Picks the executable**: Unreal (`*/Binaries/Win64/*-Shipping.exe`, skipping the bootstrap exe that
    hangs under Wine), Unity (`X.exe` next to `X_Data/`), otherwise the largest non-installer exe.
    Override with `--exe`.

@@ -13,6 +13,7 @@ need no code changes as long as they use the same mechanisms.
 import functools
 import json
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -91,6 +92,55 @@ def extract_payload(source, dest):
     if not unpack.exists():
         raise SystemExit('setup.exe payload has no {tmp} files; not a FreeArc repack installer')
     return unpack
+
+
+def installer_file_list(source, dest):
+    """Files a finished install should contain, from the checksum list (*.md5) the installer ships.
+
+    Returns paths relative to the game folder, or an empty list when there is no usable list.
+    """
+    bundled = paths.TOOLS / 'innoextract'
+    innoextract = str(bundled) if bundled.is_file() else shutil.which('innoextract')
+    if not innoextract:
+        return []
+    setup, dest = str(Path(source) / 'setup.exe'), Path(dest)
+    listing = subprocess.run([innoextract, '--list', '--color=0', '--progress=0', setup],
+                             capture_output=True, text=True, errors='replace').stdout
+    names = [n for n in re.findall(r'^ - "(.+?)"', listing, re.M)
+             if n.lower().startswith('app/') and n.lower().endswith('.md5')]
+    expected = []
+    for name in names:
+        dest.mkdir(parents=True, exist_ok=True)
+        subprocess.run([innoextract, '-s', '-d', str(dest), '--include', name, setup], check=False)
+        if (dest / name).is_file():
+            expected += parse_file_list((dest / name).read_text(errors='replace'), name[len('app/'):])
+    return sorted(set(expected))
+
+
+def parse_file_list(text, name):
+    """Paths in an md5 list, resolved from the list's own folder. Entries outside the game are dropped."""
+    files = []
+    for line in text.splitlines():
+        m = re.match(r'[0-9a-f]{32} [ *](.+)$', line.strip(), re.I)
+        if m:
+            path = posixpath.normpath(posixpath.join(posixpath.dirname(name), m.group(1).replace('\\', '/')))
+            if not path.startswith(('../', '/')) and ':' not in path:
+                files.append(path)
+    return files
+
+
+def unfinished_files(expected, extracted, game):
+    """Compare a finished install with what the archives held.
+
+    Returns (missing files, unlisted batch scripts). Missing files alone can be optional downloads
+    the player skipped. Together with scripts that the finished game does not contain, they mean the
+    installer still had to build those files after unpacking.
+    """
+    have = {p.relative_to(game).as_posix().casefold() for p in Path(game).rglob('*') if p.is_file()}
+    listed = {f.casefold() for f in expected}
+    missing = [f for f in expected if f.casefold() not in have]
+    scripts = [f for f in extracted if f.lower().endswith(('.bat', '.cmd')) and f.casefold() not in listed]
+    return missing, scripts
 
 
 def parse_arc_ini(unpack):
