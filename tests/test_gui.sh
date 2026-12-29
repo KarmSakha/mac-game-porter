@@ -14,6 +14,11 @@ if [[ "$4" == "Stop Here" ]]; then
     sleep 0.15
     exit 1
 fi
+if [[ "$4" == "Build Later" ]]; then
+    print -u2 'The game is incomplete. This installer builds some files after unpacking.'
+    sleep 0.15
+    exit 1
+fi
 mkdir -p "$PORTER_HOME/work/my-game"
 cat > "$PORTER_HOME/work/my-game/status.json" <<DATA
 {"run_id":"$PORTER_RUN_ID","updated":$(date +%s),"phase":"writing","elapsed":20,"resume_bytes":0,"overall_written":100000000,"overall_total":1000000000,"preparing":false}

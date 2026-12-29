@@ -71,6 +71,10 @@ struct PorterUITests {
         try await settle()
         precondition(job.failed && !job.finished)
         precondition(job.phase.contains("unpacking tool is missing"))
+        job.name = "Build Later"
+        job.start()
+        try await settle()
+        precondition(job.failed && job.phase.contains("extra game files"))
         job.name = "My Game"
         job.makeDMG = true
         job.useStaging = true
